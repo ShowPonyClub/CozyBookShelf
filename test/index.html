@@ -16930,6 +16930,7 @@ function samenLichaam(lok, wolk) {
   if (nieuwst.snor) uit.snor = nieuwst.snor;
   if (nieuwst.ring) uit.ring = nieuwst.ring;
   if (nieuwst.ogen) uit.ogen = nieuwst.ogen;
+  if (nieuwst.onderbroek) uit.onderbroek = nieuwst.onderbroek;   // apply_onderbroek_sync.py
   return uit;
 }
 /* Beloningen (2026-10-08): extra's voor een paar accounts, nu het horloge. Zie toonBeloningen (accountmodule). */
@@ -17134,7 +17135,7 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#shop-herstel')) { shopHerstel(); return; }
   const c = e.target.closest('#ondergoed-kleuren button[data-ondergoedkleur]');
   if (c) { try { localStorage.setItem('tatties-ondergoed-kleur', c.dataset.ondergoedkleur); } catch (er) { /* geen opslag */ }
-    ondergoedOpnieuw(); markOndergoedKleur(); return; }
+    ondergoedOpnieuw(); markOndergoedKleur(); onderbroekNaarLichaam(); return; }
   if (e.target.closest('#onderbroek-keuze button[data-onderbroek]')) { setTimeout(markOndergoedKleur, 0); return; }
   if (e.target.closest('#btn-instellingen')) { shopUI(); if (shopAan()) shopPrijzenLaden(); }
 });
@@ -17462,7 +17463,7 @@ function vrGedeeldTel() {
 function vrLichaamVoorVrienden() {
   const L = lichaamLees(), eigen = !!L && L.eigen !== false, uiterlijk = {};
   if (L) for (const k of ['haar', 'bril', 'snor', 'ogen', 'ring']) if (L[k]) uiterlijk[k] = L[k];
-  if (eigen && vrLichaamKeuze() === 'eigen') { const u = Object.assign({}, L); delete u.horloge; delete u.bijgewerkt; delete u.eenheden; delete u.eigen; return u; }
+  if (eigen && vrLichaamKeuze() === 'eigen') { const u = Object.assign({}, L); delete u.horloge; delete u.bijgewerkt; delete u.eenheden; delete u.eigen; delete u.onderbroek; return u; }
   const vorm = (L && isFinite(+L.vorm)) ? (+L.vorm >= 0.5 ? 1 : 0) : 1;
   return Object.assign({}, LichaamMotor.standaard(vorm), uiterlijk);
 }
@@ -17980,7 +17981,7 @@ async function kkKoop() {
   if (!kkOpen) return;
   if (heeftRecht('ondergoed_kleur')) {
     try { localStorage.setItem('tatties-ondergoed-kleur', k); } catch (e) { /* geen opslag */ }
-    kkProefZet(null); kkKoopDicht(true); markOndergoedKleur();
+    kkProefZet(null); kkKoopDicht(true); markOndergoedKleur(); onderbroekNaarLichaam();
   } else kkKoopUI();
 }
 function kkCamera() { if (kkOpen && typeof window.__tatties3DKleed === 'function') window.__tatties3DKleed(kkTab); }
@@ -18146,6 +18147,43 @@ function zetUiterlijk(wijz) {
   if (typeof planAutoSync === 'function') { try { planAutoSync(); } catch (e) { /* geen sync */ } }
   markeerUiterlijk();
 }
+/* Onderbroek en ondergoedkleur in het lichaam-object (apply_onderbroek_sync.py, 2026-12-04): zo gaan ze mee met het account. */
+function onderbroekSyncAan() { return window.__onderbroekSync !== false; }
+function onderbroekNaarLichaam() {
+  if (!onderbroekSyncAan() || typeof LICHAAM_GEN === 'undefined' || !LICHAAM_GEN) return;
+  let soort = null; try { soort = localStorage.getItem('tatties-onderbroek'); } catch (e) { return; }
+  if (!['boxer', 'brief', 'bikini', 'geen'].includes(soort)) return;   // nog geen eigen keuze: niets vastleggen
+  const kleur = typeof ondergoedKeuze === 'function' ? ondergoedKeuze() : '';
+  let L = lichaamLees();
+  if (!L) { const g = document.querySelector('#inst-paneel button[data-geslacht].actief');
+    L = Object.assign(LichaamMotor.standaard(g && g.dataset.geslacht === 'vrouw' ? 0 : 1), { eigen: false }); }
+  const o = L.onderbroek;
+  if (o && typeof o === 'object' && o.soort === soort && (o.kleur || '') === kleur) return;
+  L.onderbroek = { soort, kleur };
+  L.bijgewerkt = Date.now();
+  try { localStorage.setItem('tatties-lichaam', JSON.stringify(L)); } catch (e) { return; }
+  if (typeof planAutoSync === 'function') { try { planAutoSync(); } catch (e) { /* geen sync */ } }
+}
+window.__tattiesOnderbroekBewaar = onderbroekNaarLichaam;
+function onderbroekUitLichaam(L) {
+  if (!onderbroekSyncAan() || !L || !L.onderbroek || typeof L.onderbroek !== 'object') return;
+  const o = L.onderbroek, soort = ['boxer', 'brief', 'bikini', 'geen'].includes(o.soort) ? o.soort : null;
+  const kleur = typeof o.kleur === 'string' && o.kleur.length < 40 ? o.kleur : null;
+  let kleurAnders = false;
+  if (kleur !== null && typeof ondergoedKeuze === 'function' && kleur !== ondergoedKeuze()) {
+    try { if (kleur) localStorage.setItem('tatties-ondergoed-kleur', kleur); else localStorage.removeItem('tatties-ondergoed-kleur'); } catch (e) { /* geen opslag */ }
+    kleurAnders = true;
+  }
+  let gebouwd = false;
+  if (soort) {
+    if (typeof window.__tatties3DOnderbroekZet === 'function') { try { gebouwd = window.__tatties3DOnderbroekZet(soort); } catch (e) { console.error(e); } }
+    else { try { localStorage.setItem('tatties-onderbroek', soort); } catch (e) { /* geen opslag */ } }
+  }
+  if (kleurAnders && !gebouwd && typeof ondergoedOpnieuw === 'function') { try { ondergoedOpnieuw(); } catch (e) { console.error(e); } }
+  if (typeof window.__tattiesMarkOnderbroek === 'function') { try { window.__tattiesMarkOnderbroek(); } catch (e) { /* later */ } }
+  if (typeof markOndergoedKleur === 'function') { try { markOndergoedKleur(); } catch (e) { /* later */ } }
+}
+window.__tattiesOnderbroekDbg = { naar: onderbroekNaarLichaam, uit: onderbroekUitLichaam };
 function markeerUiterlijk() {
   if (typeof LichaamHaar === 'undefined') return;
   const U = LichaamHaar.normaliseer(lichaamLees());
@@ -18246,6 +18284,7 @@ async function syncLichaam(userId) {
       lok = Object.assign({}, wolk);
       try { localStorage.setItem('tatties-lichaam', JSON.stringify(lok)); } catch (e) { /* geen opslag */ }
       if (typeof window.__tatties3DLichaam === 'function') { try { window.__tatties3DLichaam(lok); } catch (e) { console.error(e); } }
+      onderbroekUitLichaam(lok);
       markeerUiterlijk();
     } else {
       bewaarLichaamReserve(wolk, 'account');
@@ -18259,6 +18298,7 @@ async function syncLichaam(userId) {
     lok = samen;
     try { localStorage.setItem('tatties-lichaam', JSON.stringify(samen)); } catch (e) { /* geen opslag */ }
     if (typeof window.__tatties3DLichaam === 'function') { try { window.__tatties3DLichaam(samen); } catch (e) { console.error(e); } }
+    onderbroekUitLichaam(samen);
   }
   const actie = beslisLichaam(lok, wolk);
   if (actie === 'omhoog') {
@@ -18267,6 +18307,7 @@ async function syncLichaam(userId) {
   } else if (actie === 'omlaag') {
     try { localStorage.setItem('tatties-lichaam', JSON.stringify(wolk)); } catch (e) { /* geen opslag */ }
     if (typeof window.__tatties3DLichaam === 'function') { try { window.__tatties3DLichaam(wolk); } catch (e) { console.error(e); } }
+    onderbroekUitLichaam(wolk);
     markeerUiterlijk();
   }
   return { ok: true, actie };
@@ -26441,7 +26482,12 @@ async function verwijderVoorbeelden() {
   }
   function setUnderwear(u){ u=(u==='boxer'||u==='brief'||u==='bikini')?u:'geen'; underwear=u; onderbroekGekozen=true;
     try{ localStorage.setItem("tatties-onderbroek",u); }catch(e){}
+    if(typeof window.__tattiesOnderbroekBewaar==='function'){ try{ window.__tattiesOnderbroekBewaar(); }catch(e){ console.error(e); } }   // apply_onderbroek_sync.py
     if(inited){ try{ rebuildUnderwear(); }catch(e){ console.error(e); } } }
+  window.__tatties3DOnderbroekZet=(u)=>{ u=(u==='boxer'||u==='brief'||u==='bikini')?u:'geen';   // uit de cloud: zetten zonder opnieuw te bewaren
+    try{ localStorage.setItem("tatties-onderbroek",u); }catch(e){}
+    onderbroekGekozen=true; if(underwear===u) return false;
+    underwear=u; if(inited){ try{ rebuildUnderwear(); }catch(e){ console.error(e); } } return true; };
   window.__tatties3DOnderbroek=()=>{ if(inited){ try{ rebuildUnderwear(); }catch(e){ console.error(e); } } };   // shop: andere kleur (apply_shop.py)
   window.__tatties3DOnderbroekNu=()=>underwear;
   /* ---- Lichaamsgenerator (LICHAAM_GEN): een model voor iedereen, de vorm komt uit LichaamMotor ----
@@ -26679,7 +26725,7 @@ async function verwijderVoorbeelden() {
     zetBaan:(r,doel,th,ph)=>{ radius=r; target.set(doel[0],doel[1],doel[2]); theta=th; phi=ph; targetGoal=null; radiusGoal=null; applyCam(); },
     volg:genVolg, herbouw:genHerbouw,
     klaar:(L)=>{ L=Object.assign({}, L, { bijgewerkt:Date.now() });   // slice 3b: de sync kiest het nieuwste lichaam
-      { const oud=lichaamLees(); if(oud && oud.haar) L.haar=oud.haar; if(oud && oud.bril) L.bril=oud.bril; if(oud && oud.horloge) L.horloge=oud.horloge; delete L.eigen; }   // haar en bril blijven (2026-10-01)
+      { const oud=lichaamLees(); if(oud && oud.haar) L.haar=oud.haar; if(oud && oud.bril) L.bril=oud.bril; if(oud && oud.horloge) L.horloge=oud.horloge; if(oud && oud.onderbroek) L.onderbroek=oud.onderbroek; delete L.eigen; }   // haar en bril blijven (2026-10-01)
       const vorig=lichaamLees();   // ongedaan (2026-10-09): het vorige eigen lichaam naar de reserve
       try{ localStorage.setItem("tatties-lichaam", JSON.stringify(L)); }catch(e){}
       if(typeof planAutoSync==="function"){ try{ planAutoSync(); }catch(e){} }
