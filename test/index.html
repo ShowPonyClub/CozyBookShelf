@@ -32285,7 +32285,7 @@ async function verwijderVoorbeelden() {
       { const hb=document.getElementById("cmHerhaalBadge"); if(hb){ hb.textContent=tr('ui.volgende_uitsnede')+' '+tr('ui.uit_deze_foto')+' · #'+herhaalTeller; hb.hidden=false; } }
       cmTitle.textContent=tr('ui.volgende_uitsnede')+' #'+herhaalTeller;   // aria-titel (screenreader)
       drawLasso();   // verb.3: vorige uitsnedes vaag tonen
-      { const vi=(window.__losseVlek!==false && vlekPast()) ? vlekVrij(-1) : -1;   // apply_losse_vlek.py: volgende vlek staat klaar
+      { const vi=(window.__losseVlek!==false && vlekPast()) ? (vlekHerdeel(), vlekVrij(-1)) : -1;   // apply_losse_vlek.py: volgende vlek staat klaar (apply_vlek_rest.py: eerst herdelen)
         if(vi>=0){ vlekZet(vi); toast(tr('vlek.klaar').replace('{i}', vi+1).replace('{n}', vlekStand.lijst.length)); }
         else toast(tr('ui.herhaal_volgende')); } };
     im.onerror=()=>toast(tr('ui.foto_niet_geladen'));
@@ -33132,7 +33132,7 @@ function maakTatnetGL(json, canvas) {
     let cx=0,cy=0; for(const p of hull){ cx+=p[0]; cy+=p[1]; } cx/=hull.length; cy/=hull.length;
     return hull.map(p=>({ nx:Math.max(0,Math.min(1,(cx+(p[0]-cx)*1.08)/W)), ny:Math.max(0,Math.min(1,(cy+(p[1]-cy)*1.08)/H)) }));
   }
-  function vlekGroepen(pts, R){   // punten (pixels, op het raster) -> groepen per losse tattoo, grootste eerst
+  function vlekGroepen(pts, R, maxRef){   // punten (pixels, op het raster) -> groepen per losse tattoo, grootste eerst
     const {gw, gh, st}=R, aan=new Uint8Array(gw*gh), lab=new Int32Array(gw*gh), groepen=[];
     for(const p of pts) aan[Math.round(p[1]/st)*gw+Math.round(p[0]/st)]=1;
     for(let c0=0;c0<gw*gh;c0++){
@@ -33143,14 +33143,53 @@ function maakTatnetGL(json, canvas) {
           const d=yy*gw+xx; if(aan[d] && !lab[d]){ lab[d]=lab[c0]; stapel.push(d); leden.push(d); } } }
       groepen.push(leden);
     }
-    const max=groepen.reduce((m,g)=>Math.max(m,g.length),0);
+    const max=maxRef||groepen.reduce((m,g)=>Math.max(m,g.length),0);   // apply_vlek_rest.py
     return groepen.filter(g=>g.length>=6 && g.length>=0.004*gw*gh && g.length>=0.04*max).sort((a,b)=>b.length-a.length)
       .map(g=>g.map(c=>[(c%gw)*st, Math.floor(c/gw)*st]));
   }
   function inLasso(pts, x, y){ let in_=false; for(let i=0,j=pts.length-1;i<pts.length;j=i++){ const a=pts[i], b=pts[j];
       if((a.ny>y)!==(b.ny>y) && x<(b.nx-a.nx)*(y-a.ny)/((b.ny-a.ny)||1e-9)+a.nx) in_=!in_; } return in_; }
   function lassoMidden(pts){ let x=0,y=0; for(const p of pts){ x+=p.nx; y+=p.ny; } return {x:x/pts.length, y:y/pts.length}; }
+  /* VLEK-REST-BEGIN (apply_vlek_rest.py) */
+  function vlekRestAan(){ return window.__vlekRest!==false && !!vlekStand && !!vlekStand.punten; }
+  function vlekLassos(metHuidige){   // lijnen in dezelfde stand als de vlekken: eerder geknipt (+ de huidige)
+    const l=(vorigeLassos||[]).filter(v=>v && v.pts && v.pts.length>=3 && (v.rot90||0)===(vlekStand.rot90||0) && !!v.flipH===!!vlekStand.flipH).map(v=>v.pts);
+    if(metHuidige && lassoPts && lassoPts.length>=3) l.push(lassoPts);
+    return l;
+  }
+  function vlekGedekt(lassos, p){   // punt (pixels) binnen een lijn of vlak bij de rand ervan
+    const R=vlekStand.R, x=p[0]/R.W, y=p[1]/R.H, marge=1.5*R.st;
+    for(const l of lassos){
+      if(inLasso(l, x, y)) return true;
+      for(let i=0,j=l.length-1;i<l.length;j=i++){
+        const ax=l[j].nx*R.W, ay=l[j].ny*R.H, bx=l[i].nx*R.W, by=l[i].ny*R.H, dx=bx-ax, dy=by-ay, d2=dx*dx+dy*dy;
+        const t=d2>0 ? Math.max(0, Math.min(1, ((p[0]-ax)*dx+(p[1]-ay)*dy)/d2)) : 0, ex=ax+t*dx-p[0], ey=ay+t*dy-p[1];
+        if(ex*ex+ey*ey<marge*marge) return true;
+      }
+    }
+    return false;
+  }
+  function vlekStukken(lassos){   // [{pts, hull, open}]: groepen, gesplitst waar een lijn er maar een deel van pakte
+    const R=vlekStand.R, uit=[];
+    vlekStand.punten.forEach((g, gi)=>{
+      const open=[], dicht=[]; for(const p of g) (vlekGedekt(lassos, p) ? dicht : open).push(p);
+      if(dicht.length<=0.1*g.length){ uit.push({pts:g, hull:vlekStand.lijst[gi], open:true}); return; }
+      const stukken=open.length ? vlekGroepen(open, R, vlekStand.max).map(o=>({pts:o, hull:vlekHull(o, R.W, R.H), open:true})).filter(o=>o.hull) : [];
+      if(!stukken.length){ uit.push({pts:g, hull:vlekStand.lijst[gi], open:false}); return; }
+      uit.push({pts:dicht, hull:vlekHull(dicht, R.W, R.H)||vlekStand.lijst[gi], open:false}, ...stukken);
+    });
+    return uit;
+  }
+  function vlekHerdeel(){   // dezelfde foto opnieuw: lijst = geknipte delen + open stukken
+    if(!vlekRestAan() || !vlekPast()) return;
+    const st=vlekStukken(vlekLassos(false));
+    if(st.length===vlekStand.lijst.length) return;
+    vlekStand.lijst=st.map(x=>x.hull); vlekStand.punten=st.map(x=>x.pts); vlekStand.i=0;
+  }
+  /* VLEK-REST-EINDE */
   function vlekGebruikt(l){   // al geknipt uit deze foto (zelfde stand)?
+    { const gi=vlekRestAan() ? vlekStand.lijst.indexOf(l) : -1;   // apply_vlek_rest.py: de helft van de punten binnen een eerdere lijn
+      if(gi>=0 && vlekStand.punten[gi]){ const ls=vlekLassos(false), g=vlekStand.punten[gi]; let n=0; for(const p of g) if(vlekGedekt(ls, p)) n++; return n>=0.5*g.length; } }
     const m=lassoMidden(l);
     return (vorigeLassos||[]).some(v=>v && v.pts && v.pts.length>=3 && (v.rot90||0)===(vlekStand.rot90||0) && !!v.flipH===!!vlekStand.flipH && inLasso(v.pts, m.x, m.y));
   }
@@ -33160,6 +33199,8 @@ function maakTatnetGL(json, canvas) {
     return -1;
   }
   function vlekRest(){   // ongebruikte vlekken naast de huidige
+    if(vlekRestAan() && vlekPast()){ if(drawingFree && vlekStand.restVorig!=null) return vlekStand.restVorig;   // apply_vlek_rest.py
+      return (vlekStand.restVorig=vlekStukken(vlekLassos(true)).filter(x=>x.open).length); }
     if(!vlekStand) return 0; let r=0; vlekStand.lijst.forEach((l,i)=>{ if(i!==vlekStand.i && !vlekGebruikt(l)) r++; }); return r;
   }
   function vlekPast(){ return !!vlekStand && (vlekStand.rot90||0)===(rot90||0) && !!vlekStand.flipH===!!flipH; }
@@ -33234,8 +33275,8 @@ function maakTatnetGL(json, canvas) {
     const alles=vlekHull(pts, R.W, R.H); if(!alles) return false;
     vlekStand=null;
     if(window.__losseVlek!==false){
-      const lijst=vlekGroepen(pts, R).map(g=>vlekHull(g, R.W, R.H)).filter(Boolean);
-      if(lijst.length>=2){ vlekStand={lijst, alles, rot90:rot90||0, flipH:!!flipH, i:0};
+      const gr=vlekGroepen(pts, R).map(g=>({g, h:vlekHull(g, R.W, R.H)})).filter(x=>x.h), lijst=gr.map(x=>x.h);   // apply_vlek_rest.py: punten erbij
+      if(lijst.length>=2){ vlekStand={lijst, punten:gr.map(x=>x.g), R, max:gr[0].g.length, alles, rot90:rot90||0, flipH:!!flipH, i:0};
         const i=vlekVrij(-1); vlekStand.i=i<0?0:i; lassoPts=lijst[vlekStand.i].slice(); return true; }
     }
     lassoPts=alles; return true;
@@ -33243,7 +33284,8 @@ function maakTatnetGL(json, canvas) {
   function vlekMelding(){ return vlekPast() && vlekStand.i>=0 ? tr(gegevensOverslaan() ? 'vlek.gevonden_v6' : 'vlek.gevonden').replace('{n}', vlekStand.lijst.length) : null; }
   window.__tattiesVlekDbg={ stand:()=>vlekStand && {n:vlekStand.lijst.length, i:vlekStand.i, rest:vlekRest(), lijst:vlekStand.lijst},
     groepen:(cv)=>{ const R=tatnetRaster(cv); if(!R) return []; return vlekGroepen(zoekVlekPunten(R.kv,R.gw,R.gh,R.st), R).map(g=>vlekHull(g,R.W,R.H)); },
-    volgende:()=>{ if(vlekStand) vlekZet(vlekVrij(vlekStand.i)); }, alles:()=>vlekZet(-1) };   // dev
+    volgende:()=>{ if(vlekStand) vlekZet(vlekVrij(vlekStand.i)); }, alles:()=>vlekZet(-1),
+    stukken:()=>vlekRestAan() ? vlekStukken(vlekLassos(true)).map(x=>({n:x.pts.length, open:x.open, hull:x.hull})) : null, rest:()=>vlekRest() };   // dev
   /* VLEK-LOS-EINDE */
   // Lasso-bbox (pixels) op een canvas van w x h
   function lassoBbox(lasso, w, h){
