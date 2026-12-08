@@ -32826,7 +32826,23 @@ async function verwijderVoorbeelden() {
   // kleur ontmengd.  'auto': classificatie op het aandeel inkt-pixels met een andere tint dan de huid
   // (>= 10% = kleur; drempel getuned op 311 foto's met grondwaarheid). Geeft de gebruikte modus terug,
   // of null (canvas onaangeraakt) als er te weinig huid is om op te vertrouwen.
-  function boxBlur3(src, w, h, r){
+  function boxBlur3(src, w, h, r){   // apply_matte_snel.py: zelfde getallen, verticale pas rij voor rij
+    if(window.__matteSnel===false) return boxBlur3Oud(src, w, h, r);
+    let a=src, c=null; const b=new Float32Array(w*h), d=2*r+1, som=new Float64Array(w);
+    for(let pass=0; pass<3; pass++){
+      for(let y=0;y<h;y++){ const row=y*w; let sum=0;
+        for(let x=-r;x<=r;x++) sum+=a[row+(x<0?0:(x>w-1?w-1:x))];
+        for(let x=0;x<w;x++){ b[row+x]=sum/d; const xa=x+r+1, xs=x-r; sum+=a[row+(xa>w-1?w-1:xa)]-a[row+(xs<0?0:xs)]; } }
+      c=(pass===0)?new Float32Array(w*h):a;
+      som.fill(0);
+      for(let y=-r;y<=r;y++){ const row=(y<0?0:(y>h-1?h-1:y))*w; for(let x=0;x<w;x++) som[x]+=b[row+x]; }
+      for(let y=0;y<h;y++){ const row=y*w, ya=y+r+1, ys=y-r, ra=(ya>h-1?h-1:ya)*w, rs=(ys<0?0:ys)*w;
+        for(let x=0;x<w;x++){ const t=som[x]; c[row+x]=t/d; som[x]=t+(b[ra+x]-b[rs+x]); } }
+      a=c;
+    }
+    return a;
+  }
+  function boxBlur3Oud(src, w, h, r){
     let a=src, b=new Float32Array(w*h), c=null;
     for(let pass=0; pass<3; pass++){
       for(let y=0;y<h;y++){ const row=y*w; let sum=0;
@@ -32841,7 +32857,13 @@ async function verwijderVoorbeelden() {
     return a;
   }
   const _LIN=(()=>{ const t=new Float32Array(256); for(let i=0;i<256;i++){ const c=i/255; t[i]=c<=0.04045?c/12.92:Math.pow((c+0.055)/1.055,2.4); } return t; })();
-  function _lab(r,g,b,out){
+  const _LABK=new Int32Array(65536).fill(-1), _LABV=new Float64Array(65536*3);   // apply_matte_snel.py: cache, exact (Float64)
+  function _lab(r,g,b,out){   // geen schakelaar hier: een window-lookup per aanroep (miljoenen) kost meer dan de cache wint
+    const k=(r<<16)|(g<<8)|b, h=Math.imul(k,0x9E3779B1)>>>16, j=h*3;
+    if(_LABK[h]===k){ out[0]=_LABV[j]; out[1]=_LABV[j+1]; out[2]=_LABV[j+2]; return; }
+    _labVers(r,g,b,out); _LABK[h]=k; _LABV[j]=out[0]; _LABV[j+1]=out[1]; _LABV[j+2]=out[2];
+  }
+  function _labVers(r,g,b,out){
     const R=_LIN[r],G=_LIN[g],B=_LIN[b];
     let X=(0.4124*R+0.3576*G+0.1805*B)/0.95047, Y=0.2126*R+0.7152*G+0.0722*B, Z=(0.0193*R+0.1192*G+0.9505*B)/1.08883;
     X=X>0.008856?Math.cbrt(X):7.787*X+16/116; Y=Y>0.008856?Math.cbrt(Y):7.787*Y+16/116; Z=Z>0.008856?Math.cbrt(Z):7.787*Z+16/116;
@@ -32865,6 +32887,12 @@ async function verwijderVoorbeelden() {
       for(let x=-R;x<=R;x++) sum+=A[r+Math.min(W-1,Math.max(0,x))];
       for(let x=0;x<W;x++){ D[r+x]=sum/(2*R+1); sum+=A[r+Math.min(W-1,x+R+1)]-A[r+Math.max(0,x-R)]; } }
     const C=new Float32Array(N);
+    if(window.__matteSnel!==false){   // apply_matte_snel.py: zelfde getallen, rij voor rij
+      const som=new Float64Array(W), d=2*R+1;
+      for(let y=-R;y<=R;y++){ const row=(y<0?0:(y>H-1?H-1:y))*W; for(let x=0;x<W;x++) som[x]+=D[row+x]; }
+      for(let y=0;y<H;y++){ const row=y*W, ya=y+R+1, ys=y-R, ra=(ya>H-1?H-1:ya)*W, rs=(ys<0?0:ys)*W;
+        for(let x=0;x<W;x++){ const t=som[x]; C[row+x]=t/d; som[x]=t+(D[ra+x]-D[rs+x]); } }
+    } else
     for(let x=0;x<W;x++){ let sum=0;
       for(let y=-R;y<=R;y++) sum+=D[Math.min(H-1,Math.max(0,y))*W+x];
       for(let y=0;y<H;y++){ C[y*W+x]=sum/(2*R+1); sum+=D[Math.min(H-1,y+R+1)*W+x]-D[Math.max(0,y-R)*W+x]; } }
@@ -33401,7 +33429,7 @@ function maakTatnetGL(json, canvas) {
     const x=canvas.getContext('2d',{willReadFrequently:true});
     const d=x.getImageData(0,0,W,H), p=d.data, N=W*H;
     let minx=W,miny=H,maxx=-1,maxy=-1,nOp=0;
-    for(let i=0;i<N;i++){ if(p[i*4+3]<16) continue; nOp++; const X=i%W, Y=(i/W)|0; if(X<minx)minx=X; if(X>maxx)maxx=X; if(Y<miny)miny=Y; if(Y>maxy)maxy=Y; }
+    for(let Y=0,i=0;Y<H;Y++) for(let X=0;X<W;X++,i++){ if(p[i*4+3]<16) continue; nOp++; if(X<minx)minx=X; if(X>maxx)maxx=X; if(Y<miny)miny=Y; if(Y>maxy)maxy=Y; }   // apply_matte_snel.py
     if(nOp<200) return null;
     const rad=Math.max(6, Math.hypot(maxx-minx,maxy-miny)/14);
     // lokale huid op verkleinde schaal
@@ -33481,8 +33509,19 @@ function maakTatnetGL(json, canvas) {
     { const rb=Math.max(2, Math.round(Math.min(maxx-minx, maxy-miny)*s*0.03));
       const op=new Uint8Array(n2); for(let i=0;i<n2;i++) op[i]=q[i*4+3]>=16?1:0;
       const er1=new Uint8Array(n2), er2=new Uint8Array(n2);   // erosie in twee passen (min over een venster van 2rb+1)
+      if(window.__matteSnel!==false){   // apply_matte_snel.py: lopende telling, zelfde uitkomst
+        const vol=2*rb+1;
+        for(let y=0;y<h2;y++){ const row=y*w2; let n=0;
+          for(let k=0;k<=rb && k<w2;k++) n+=op[row+k];
+          for(let x=0;x<w2;x++){ er1[row+x]=(x-rb>=0 && x+rb<w2 && n===vol)?1:0; const xa=x+rb+1, xs=x-rb; if(xa<w2) n+=op[row+xa]; if(xs>=0) n-=op[row+xs]; } }
+        const tel=new Int32Array(w2);
+        for(let y=0;y<=rb && y<h2;y++){ const row=y*w2; for(let x=0;x<w2;x++) tel[x]+=er1[row+x]; }
+        for(let y=0;y<h2;y++){ const row=y*w2, binnen=(y-rb>=0 && y+rb<h2), ya=y+rb+1, ys=y-rb;
+          for(let x=0;x<w2;x++){ er2[row+x]=(binnen && tel[x]===vol)?1:0; if(ya<h2) tel[x]+=er1[ya*w2+x]; if(ys>=0) tel[x]-=er1[ys*w2+x]; } }
+      } else {
       for(let y=0;y<h2;y++) for(let x=0;x<w2;x++){ let v=1; for(let k=-rb;k<=rb&&v;k++){ const xx=x+k; if(xx<0||xx>=w2||!op[y*w2+xx]) v=0; } er1[y*w2+x]=v; }
       for(let y=0;y<h2;y++) for(let x=0;x<w2;x++){ let v=1; for(let k=-rb;k<=rb&&v;k++){ const yy=y+k; if(yy<0||yy>=h2||!er1[yy*w2+x]) v=0; } er2[y*w2+x]=v; }
+      }
       let rr=0,rg=0,rbb=0,rn=0, br=0,bg=0,bb=0,bn=0;
       for(let i=0;i<n2;i++){ if(!op[i] || wgt[i]<=0.5) continue; const o=i*4;
         if(!er2[i]){ rr+=q[o]; rg+=q[o+1]; rbb+=q[o+2]; rn++; } else { br+=q[o]; bg+=q[o+1]; bb+=q[o+2]; bn++; } }
@@ -33609,6 +33648,7 @@ function maakTatnetGL(json, canvas) {
   }
   function matteVoorOpslagKern(cv, k, bron){
     const ik=k && blendInkt(k.blend); if(!cv || !ik) return cv;
+    const vb=vbVoorOpslag(cv, k); if(vb) return vb;   // apply_matte_snel.py: het voorbeeld rekende deze matte al
     const c=document.createElement('canvas'); c.width=cv.width; c.height=cv.height; c.getContext('2d').drawImage(cv,0,0);
     const g=tatnetGebiedVoor(c, bron); k.tatnet = gebiedBewaarbaar(g) ? gebiedNaarPng(g, c.width, c.height) : null;   /* review R3 KN-7 */   // cache voor herstel (geen model-run)
     const md=inktMatte(c, ik, g); k.blend = md ? ('inkt-'+md) : 'normaal'; if(md && ik==='auto') k.inktAuto=md;
@@ -34051,11 +34091,21 @@ function maakTatnetGL(json, canvas) {
         try{ md=inktMatte(c, ik, vbGebied.g); }catch(e){ md=null; }
         if(md && ik==='auto') vbAuto=md;
       }
-      vbCache={ k:sl, c: md ? c : vbKopie(laatsteUitsnede), modus: md || 'huid' };
+      vbCache={ k:sl, c: md ? c : vbKopie(laatsteUitsnede), modus: md || 'huid', src:laatsteUitsnede };
     }
+    vbCache.src=laatsteUitsnede;   // apply_matte_snel.py: zelfde sleutel = zelfde uitsnede
     vbTerug=null;
     vbC=gumNaToepassen(vbCache.c, {erase:eraseStrokes, lasso:lassoPts}, schoonBron(), baseCanvas.width, baseCanvas.height);
     if(vbC===vbCache.c) vbC=vbKopie(vbC);   // live gum tekent erop
+  }
+  function vbVoorOpslag(cv, k){   // apply_matte_snel.py: matte uit het voorbeeld, als hij precies bij deze uitsnede en inkt hoort
+    if(window.__vbHergebruik===false || !vbMag() || !vbCache || !vbGebied || cv!==laatsteUitsnede || vbCache.src!==cv) return null;
+    if(vbCache.k!==vbSleutel()+'|'+k.blend || vbGebied.k!==vbSleutel()) return null;
+    const g=vbGebied.g; k.tatnet = gebiedBewaarbaar(g) ? gebiedNaarPng(g, cv.width, cv.height) : null;
+    const md=vbCache.modus==='huid' ? null : vbCache.modus, ik=blendInkt(k.blend);
+    k.blend = md ? ('inkt-'+md) : 'normaal'; if(md && ik==='auto') k.inktAuto=md;
+    window.__vbHergebruikt=(window.__vbHergebruikt||0)+1;   // dev/test
+    return md ? vbKopie(vbCache.c) : cv;
   }
   function vbPlan(direct){
     clearTimeout(vbTimer);
