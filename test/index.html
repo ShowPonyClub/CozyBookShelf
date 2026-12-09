@@ -33160,31 +33160,59 @@ function maakTatnetGL(json, canvas) {
     return uit;
   }
   /* FLASH-SHEET-BEGIN (apply_flash_sheet.py) */
-  /* Flash sheet: losse ontwerpen op papier (2026-12-09, apply_flash_sheet.py). Papier = wit, creme of de meest voorkomende lichte
-     kleur als die papierachtig is (ook vergeeld); vel = convexe omhulling van het papier; inkt = duidelijk donkerder dan het papier
-     eromheen (sluiting van de helderheid: vlekken en schaduw tellen niet) of heel donker (zwart vlak); ontwerpen = inktvlakken binnen
-     P.gat van elkaar, in leesvolgorde; losse letters, ruis en de rand van het vel vallen weg. null = geen vel met 2+ ontwerpen. */
-  const FLASH={ maat:320, papL:170, papSat:0.65, papTint:30, papAfst:42, rand:0.012, zwart:0.55, streep:0.15, deel:0.15, max:24, minN:3, omMin:0.76, omMed:0.85, papier:0.22, velPapier:0.6, huid:0.025, sluit:0.025, donker:38, rel:0.22, gat:0.02, min:0.04, inkt:0.03, minMaat:0.07 };
-  function flashVlekken(full){
+  /* Flash sheet: losse ontwerpen op papier (2026-12-09, apply_flash_sheet.py). Foto eerst op helderheid gezet (donker/avondlicht);
+     papierkleur = een van de meest voorkomende lichte kleuren als die papierachtig is (wit, creme, vergeeld), tot P.kand stuks
+     geprobeerd (in een lichte screenshot is de witte balk de eerste, het vel de tweede); papier = dicht bij die kleur; vel = convexe
+     omhulling; inkt = duidelijk donkerder dan het papier eromheen (sluiting van de helderheid: vlekken en schaduw tellen niet) of heel
+     donker (zwart vlak); ontwerpen = inktvlakken binnen P.gat van elkaar, in leesvolgorde; losse letters, ruis en de rand van het vel
+     vallen weg. Een vel alleen als elk ontwerp rondom papier is. null = geen vel met P.minN+ ontwerpen. */
+  const FLASH={ maat:320, papDomL:185, papSat:0.65, papTint:30, papAfst:46, papVer:80, kand:3, kandWit:250, kandAfst:50, snijden:0.6, licht:0.95, lichtDoel:240, lichtMax:1.25, lichtOnder:205,
+    rand:0.012, zwart:0.55, deel:0.15, max:24, minN:3, omMin:0.76, omMed:0.85, papier:0.15, velPapier:0.6, huid:0.025, sluit:0.025, donker:38, rel:0.22,
+    gat:0.02, min:0.04, inkt:0.03, minMaat:0.07, tekst:0.025 };
+  function flashVlekken(full, binnen){
     if(!full || window.__flashSheet===false) return null;
     const P=Object.assign({}, FLASH, window.__flashParam||{});
     const W=full.width, H=full.height; if(!W || !H) return null;
     const a=Math.min(1, P.maat/Math.max(W,H)), w=Math.max(1,Math.round(W*a)), h=Math.max(1,Math.round(H*a)), n=w*h;
     const c=document.createElement('canvas'); c.width=w; c.height=h; const x=c.getContext('2d',{willReadFrequently:true});
     x.imageSmoothingEnabled=true; x.imageSmoothingQuality='high'; x.drawImage(full,0,0,w,h);
-    const q=x.getImageData(0,0,w,h).data, L=new Float32Array(n), pap=new Uint8Array(n), huid=new Uint8Array(n);
-    // de meest voorkomende lichte kleur; is die papierachtig (neutraal of geel/creme, ook vergeeld), dan telt alles wat erop lijkt als papier
-    const hist=new Int32Array(4096); for(let i=0;i<n;i++){ const o=i*4; if(q[o+3]<16 || 0.299*q[o]+0.587*q[o+1]+0.114*q[o+2]<150) continue; hist[(q[o]>>4)<<8|(q[o+1]>>4)<<4|(q[o+2]>>4)]++; }
-    let hb=0; for(let i=1;i<4096;i++) if(hist[i]>hist[hb]) hb=i;
-    let dr=0, dg=0, db=0, dn=0; for(let i=0;i<n;i++){ const o=i*4; if(q[o+3]<16 || ((q[o]>>4)<<8|(q[o+1]>>4)<<4|(q[o+2]>>4))!==hb) continue; dr+=q[o]; dg+=q[o+1]; db+=q[o+2]; dn++; }
-    let dom=null; if(dn){ dr/=dn; dg/=dn; db/=dn; const mx=Math.max(dr,dg,db), mn=Math.min(dr,dg,db), l=0.299*dr+0.587*dg+0.114*db, t=mx>mn ? 60*(dg-db)/(mx-mn) : 0;
-      if(l>=P.papL && ((mx-mn)/mx<=0.12 || (mx===dr && (mx-mn)/mx<=P.papSat && t>=P.papTint && t<=62))) dom=[dr,dg,db]; }
-    for(let i=0;i<n;i++){ const o=i*4, r=q[o], g=q[o+1], b=q[o+2], mx=Math.max(r,g,b), mn=Math.min(r,g,b), l=0.299*r+0.587*g+0.114*b; L[i]=l;
+    const q=x.getImageData(0,0,w,h).data;
+    // helderheid: is het lichtste deel van de foto donkerder dan P.lichtOnder (avondlicht, schaduw over het hele vel), dan naar P.lichtDoel, hooguit P.lichtMax keer
+    { const hl=new Int32Array(256); let m=0; for(let i=0;i<n;i++){ const o=i*4; if(q[o+3]<16) continue; hl[Math.min(255, (0.299*q[o]+0.587*q[o+1]+0.114*q[o+2])|0)]++; m++; }
+      let t=0, p=255; for(let v=255; v>=0; v--){ t+=hl[v]; if(t>=m*(1-P.licht)){ p=v; break; } }
+      const f=p>0 && p<P.lichtOnder ? Math.min(P.lichtMax, P.lichtDoel/p) : 1;
+      if(f>1.02) for(let i=0;i<n*4;i+=4){ const g=Math.min(f, 255/Math.max(1,q[i],q[i+1],q[i+2])); q[i]*=g; q[i+1]*=g; q[i+2]*=g; } }   // per pixel nooit voorbij 255: de tint blijft (huid wordt geen creme)
+    const L=new Float32Array(n); for(let i=0;i<n;i++){ const o=i*4; L[i]=0.299*q[o]+0.587*q[o+1]+0.114*q[o+2]; }
+    // kandidaten voor de papierkleur: de meest voorkomende lichte kleuren, ver genoeg uit elkaar, en papierachtig
+    const hist=new Int32Array(4096); for(let i=0;i<n;i++){ const o=i*4; if(q[o+3]<16 || L[i]<150) continue; hist[(q[o]>>4)<<8|(q[o+1]>>4)<<4|(q[o+2]>>4)]++; }
+    const volgBins=[]; for(let i=0;i<4096;i++) if(hist[i]>n*0.002) volgBins.push(i); volgBins.sort((p,r)=>hist[r]-hist[p]);
+    const kand=[];
+    for(const hb of volgBins){ if(kand.length>=P.kand) break;
+      let dr=0, dg=0, db=0, dn=0; for(let i=0;i<n;i++){ const o=i*4; if(q[o+3]<16 || ((q[o]>>4)<<8|(q[o+1]>>4)<<4|(q[o+2]>>4))!==hb) continue; dr+=q[o]; dg+=q[o+1]; db+=q[o+2]; dn++; }
+      if(!dn) continue; dr/=dn; dg/=dn; db/=dn;
+      if(kand.some(k=>(k[0]-dr)*(k[0]-dr)+(k[1]-dg)*(k[1]-dg)+(k[2]-db)*(k[2]-db)<P.kandAfst*P.kandAfst)) continue;
+      const mx=Math.max(dr,dg,db), mn=Math.min(dr,dg,db), l=0.299*dr+0.587*dg+0.114*db, t=mx>mn ? 60*(dg-db)/(mx-mn) : 0;
+      if(l>=P.papDomL && ((mx-mn)/mx<=0.12 || (mx===dr && (mx-mn)/mx<=P.papSat && t>=P.papTint && t<=62))) kand.push([dr,dg,db]); }
+    if(!binnen) window.__tattiesFlashDbg={ kand:kand.map(k=>k.map(Math.round)), pogingen:[] };
+    for(let ki=0; ki<kand.length; ki++){ const dom=kand[ki];
+      if(ki>0 && Math.min(...kand[ki-1])<P.kandWit) break;   // een volgende kleur alleen na schermwit (witte balken van een app rond het vel)
+      const r=flashKern(P, q, L, w, h, a, W, H, dom, !binnen); if(!r) continue;
+      if(!r.uitsnede) return r;
+      // het vel staat klein in de foto (screenshot, foto op tafel): uitsnijden en op het vel zelf opnieuw rekenen, met dezelfde resolutie
+      const u=r.uitsnede, cv=document.createElement('canvas'); cv.width=u.w; cv.height=u.h; cv.getContext('2d').drawImage(full, u.x, u.y, u.w, u.h, 0, 0, u.w, u.h);
+      const r2=flashVlekken(cv, true); if(!r2) continue;
+      const st2=r2.R.st; r2.punten=r2.punten.map(g=>g.map(p=>[p[0]+u.x, p[1]+u.y]));
+      r2.R={ W, H, st:st2, gw:Math.ceil(W/st2)+1, gh:Math.ceil(H/st2)+1, gat:r2.R.gat }; r2.info.uitsnede=u; return r2; }
+    return null;
+  }
+  function flashKern(P, q, L, w, h, a, W, H, dom, magSnijden){
+    const n=w*h, pap=new Uint8Array(n), huid=new Uint8Array(n), A2=P.papAfst*P.papAfst, V2=P.papVer*P.papVer;
+    for(let i=0;i<n;i++){ const o=i*4, r=q[o], g=q[o+1], b=q[o+2], mx=Math.max(r,g,b), mn=Math.min(r,g,b), l=L[i];
       if(q[o+3]<16) continue;
-      const dd=mx-mn, tint=dd>0 ? 60*(g-b)/dd : 0;
-      if(papierPx(l,r,g,b,mx,mn) || (l>=P.papL && mx===r && dd>0 && dd/mx<=0.34 && tint>=P.papTint && tint<=62)
-        || (dom && (r-dom[0])*(r-dom[0])+(g-dom[1])*(g-dom[1])+(b-dom[2])*(b-dom[2])<=P.papAfst*P.papAfst)) pap[i]=1;   // wit, creme, gelig of zoals het meeste papier
-      else if(mx===r && mx-mn>=12 && l>60){ const sat=(mx-mn)/Math.max(mx,1), hue=60*(g-b)/(mx-mn); if(hue>=8 && hue<P.papTint && sat>=0.12 && sat<=0.75) huid[i]=1; } }   // gelere tinten = (vlekken op) papier
+      const d2=(r-dom[0])*(r-dom[0])+(g-dom[1])*(g-dom[1])+(b-dom[2])*(b-dom[2]), dd=mx-mn, tint=dd>0 ? 60*(g-b)/dd : 0;
+      // papier = zoals de papierkleur, of wit/creme in de buurt ervan (vlekken, schaduw); een witte app-balk naast een creme vel niet
+      if(d2<=A2 || (d2<=V2 && (papierPx(l,r,g,b,mx,mn) || (l>=170 && mx===r && dd>0 && dd/mx<=0.34 && tint>=P.papTint && tint<=62)))) pap[i]=1;
+      else if(mx===r && dd>=12 && l>60){ const sat=dd/Math.max(mx,1); if(tint>=8 && tint<P.papTint && sat>=0.12 && sat<=0.75) huid[i]=1; } }   // gelere tinten = (vlekken op) papier
     // vlakken papier (4-buren); het grootste moet minstens P.papier van de foto zijn
     const lab=new Int32Array(n), st=[], maten=[0]; let best=0, bestN=0, k=0;
     for(let i=0;i<n;i++){ if(!pap[i] || lab[i]) continue; k++; let m=0; lab[i]=k; st.push(i);
@@ -33192,28 +33220,37 @@ function maakTatnetGL(json, canvas) {
         if(xx>0 && pap[j-1] && !lab[j-1]){ lab[j-1]=k; st.push(j-1); } if(xx<w-1 && pap[j+1] && !lab[j+1]){ lab[j+1]=k; st.push(j+1); }
         if(yy>0 && pap[j-w] && !lab[j-w]){ lab[j-w]=k; st.push(j-w); } if(yy<h-1 && pap[j+w] && !lab[j+w]){ lab[j+w]=k; st.push(j+w); } }
       maten.push(m); if(m>bestN){ bestN=m; best=k; } }
-    window.__tattiesFlashDbg={ dom:dom&&dom.map(Math.round), papier:+(bestN/n).toFixed(3) };
+    const info={ dom:dom.map(Math.round), papier:+(bestN/n).toFixed(3) }; window.__tattiesFlashDbg.pogingen.push(info);
     if(bestN<n*P.papier) return null;
     // vel = convexe omhulling van het papier (ook stukken van minstens P.deel van het grootste: een groot ontwerp kan het vel delen);
     // een vel is nooit hol, dus een donkere rand of schaduw lekt er niet in
-    const rp=[]; for(let y=0;y<h;y++){ let x0=-1, x1=-1; for(let xx=0;xx<w;xx++) { const l=lab[y*w+xx]; if(l && maten[l]>=bestN*P.deel){ if(x0<0) x0=xx; x1=xx; } } if(x0>=0){ rp.push([x0,y]); if(x1!==x0) rp.push([x1,y]); } }
-    rp.sort((p,q)=>p[0]-q[0]||p[1]-q[1]);
-    const kr=(o,p,q)=>(p[0]-o[0])*(q[1]-o[1])-(p[1]-o[1])*(q[0]-o[0]);
+    const rp=[]; for(let y=0;y<h;y++){ let x0=-1, x1=-1; for(let xx=0;xx<w;xx++){ const l=lab[y*w+xx]; if(l && maten[l]>=bestN*P.deel){ if(x0<0) x0=xx; x1=xx; } } if(x0>=0){ rp.push([x0,y]); if(x1!==x0) rp.push([x1,y]); } }
+    rp.sort((p,r)=>p[0]-r[0]||p[1]-r[1]);
+    const kr=(o,p,r)=>(p[0]-o[0])*(r[1]-o[1])-(p[1]-o[1])*(r[0]-o[0]);
     const on=[]; for(const p of rp){ while(on.length>=2 && kr(on[on.length-2],on[on.length-1],p)<=0) on.pop(); on.push(p); }
     const bo=[]; for(let i=rp.length-1;i>=0;i--){ const p=rp[i]; while(bo.length>=2 && kr(bo[bo.length-2],bo[bo.length-1],p)<=0) bo.pop(); bo.push(p); }
     const hull=on.slice(0,-1).concat(bo.slice(0,-1)); if(hull.length<3) return null;
     const buiten=new Uint8Array(n).fill(1);
     for(let y=0;y<h;y++){ let a0=Infinity, a1=-Infinity;
-      for(let i=0,j=hull.length-1;i<hull.length;j=i++){ const p=hull[j], q2=hull[i];
-        if((p[1]<=y && q2[1]>=y) || (q2[1]<=y && p[1]>=y)){ if(p[1]===q2[1]){ a0=Math.min(a0,p[0],q2[0]); a1=Math.max(a1,p[0],q2[0]); }
-          else { const xx=p[0]+(y-p[1])*(q2[0]-p[0])/(q2[1]-p[1]); a0=Math.min(a0,xx); a1=Math.max(a1,xx); } } }
+      for(let i=0,j=hull.length-1;i<hull.length;j=i++){ const p=hull[j], r=hull[i];
+        if((p[1]<=y && r[1]>=y) || (r[1]<=y && p[1]>=y)){ if(p[1]===r[1]){ a0=Math.min(a0,p[0],r[0]); a1=Math.max(a1,p[0],r[0]); }
+          else { const xx=p[0]+(y-p[1])*(r[0]-p[0])/(r[1]-p[1]); a0=Math.min(a0,xx); a1=Math.max(a1,xx); } } }
       if(a1<a0) continue; for(let xx=Math.max(0,Math.ceil(a0)); xx<=Math.min(w-1,Math.floor(a1)); xx++) buiten[y*w+xx]=0; }
-    let vel=0, velPap=0, velHuid=0, vx0=w, vy0=h, vx1=0, vy1=0;
-    for(let i=0;i<n;i++){ if(buiten[i]) continue; vel++; if(pap[i]) velPap++; if(huid[i]) velHuid++; const yy=(i/w)|0, xx=i-yy*w;
+    let hx0=w, hy0=h, hx1=0, hy1=0; for(const p of hull){ hx0=Math.min(hx0,p[0]); hy0=Math.min(hy0,p[1]); hx1=Math.max(hx1,p[0]); hy1=Math.max(hy1,p[1]); }
+    if(magSnijden && (hx1-hx0+1)*(hy1-hy0+1)<P.snijden*n){   // vel klein in beeld: vraag om een uitsnede (fotopixels, met een randje)
+      const s=1/a, m=2, x0=Math.max(0,Math.floor((hx0-m)*s)), y0=Math.max(0,Math.floor((hy0-m)*s)), x1=Math.min(W,Math.ceil((hx1+1+m)*s)), y1=Math.min(H,Math.ceil((hy1+1+m)*s));
+      if(x1-x0>=64 && y1-y0>=64) return { uitsnede:{ x:x0, y:y0, w:x1-x0, h:y1-y0 } }; }
+    let vel=0, velPap=0, vx0=w, vy0=h, vx1=0, vy1=0;
+    for(let i=0;i<n;i++){ if(buiten[i]) continue; vel++; if(pap[i]) velPap++; const yy=(i/w)|0, xx=i-yy*w;
       if(xx<vx0)vx0=xx; if(xx>vx1)vx1=xx; if(yy<vy0)vy0=yy; if(yy>vy1)vy1=yy; }
-    const info={ dom:dom&&dom.map(Math.round), papier:+(bestN/n).toFixed(3), velPapier:+(velPap/vel).toFixed(3), velHuid:+(velHuid/vel).toFixed(3) };
-    window.__tattiesFlashDbg=info;
-    if(velPap<vel*P.velPapier || velHuid>=vel*P.huid) return null;
+    // huid = het grootste aaneengesloten stuk huidtint in het vel (gouden of bruine inkt van een ontwerp is dun en telt niet)
+    let huidMax=0; { const hl=new Uint8Array(n); for(let i0=0;i0<n;i0++){ if(!huid[i0] || hl[i0] || buiten[i0]) continue; let m=0; hl[i0]=1; st.push(i0);
+      while(st.length){ const j=st.pop(); m++; const yy=(j/w)|0, xx=j-yy*w;
+        for(let dy=-1;dy<=1;dy++){ const y2=yy+dy; if(y2<0||y2>=h) continue; for(let dx=-1;dx<=1;dx++){ const x2=xx+dx; if(x2<0||x2>=w) continue; const t=y2*w+x2;
+          if(huid[t] && !hl[t] && !buiten[t]){ hl[t]=1; st.push(t); } } } }
+      if(m>huidMax) huidMax=m; } }
+    info.velPapier=+(velPap/vel).toFixed(3); info.huidStuk=+(huidMax/vel).toFixed(3);
+    if(velPap<vel*P.velPapier || huidMax>=vel*P.huid) return null;
     // achtergrond = sluiting (max dan min) van de helderheid: dunne donkere lijnen vallen weg, vlekken blijven
     const R=Math.max(2, Math.round(P.sluit*Math.max(w,h)));
     const filt=(src, isMax)=>{ const t=new Float32Array(n), u=new Float32Array(n);
@@ -33222,12 +33259,11 @@ function maakTatnetGL(json, canvas) {
       for(let xx=0;xx<w;xx++) for(let y=0;y<h;y++){ let v=t[y*w+xx]; const a0=Math.max(0,y-R), a1=Math.min(h-1,y+R);
         for(let z=a0;z<=a1;z++){ const s=t[z*w+xx]; if(isMax ? s>v : s<v) v=s; } u[y*w+xx]=v; }
       return u; };
-    const bg=filt(filt(L, true), false);
-    const ink=new Uint8Array(n);
+    const bg=filt(filt(L, true), false), ink=new Uint8Array(n);
     const B=Math.max(2, Math.round(P.rand*Math.max(w,h))), rand=new Uint8Array(n);   // strook langs de rand van het vel: schaduw, lijst, ringen
     for(let i=0;i<n;i++) if(buiten[i]){ const yy=(i/w)|0, xx=i-yy*w; for(let dy=-B;dy<=B;dy++){ const y2=yy+dy; if(y2<0||y2>=h) continue; const r0=y2*w;
       for(let dx=-B;dx<=B;dx++){ const x2=xx+dx; if(x2>=0 && x2<w) rand[r0+x2]=1; } } }
-    let pL=0, pN=0; for(let i=0;i<n;i++) if(lab[i] && maten[lab[i]]>=bestN*P.deel){ pL+=L[i]; pN++; } pL/=pN;   // helderheid van het papier: een groot zwart vlak (haar, schaduw) is ook inkt
+    let pL=0, pN=0; for(let i=0;i<n;i++) if(lab[i] && maten[lab[i]]>=bestN*P.deel){ pL+=L[i]; pN++; } pL/=pN;   // helderheid van het papier: een groot zwart vlak is ook inkt
     for(let i=0;i<n;i++){ if(rand[i]) continue; const d=bg[i]-L[i]; if((d>=P.donker && d>=P.rel*bg[i]) || pL-L[i]>=P.zwart*pL) ink[i]=1; }
     // ruis eruit (minstens 2 inktburen) en inktvlakken binnen gat samenvoegen (vierkant venster rond elke inktpixel)
     const G=Math.max(2, Math.round(P.gat*Math.max(vx1-vx0+1, vy1-vy0+1)));
@@ -33243,23 +33279,20 @@ function maakTatnetGL(json, canvas) {
     if(!groepen.length) return null;
     const velMin=Math.min(vx1-vx0+1, vy1-vy0+1), grootst=groepen.reduce((m,g)=>Math.max(m,g.length),0);
     const goed0=groepen.map(g=>{ let x0=w,y0=h,x1=0,y1=0; for(const i of g){ const yy=(i/w)|0, xx=i-yy*w; if(xx<x0)x0=xx; if(xx>x1)x1=xx; if(yy<y0)y0=yy; if(yy>y1)y1=yy; }
-        return {g, x0,y0,x1,y1, cx:(x0+x1)/2, cy:(y0+y1)/2, hh:y1-y0+1}; })
-      .map(o=>Object.assign(o, {opp:(o.x1-o.x0+1)*o.hh}));
+      return {g, x0,y0,x1,y1, cx:(x0+x1)/2, cy:(y0+y1)/2, hh:y1-y0+1, opp:(x1-x0+1)*(y1-y0+1)}; });
     const groot=goed0.reduce((m,o)=>Math.max(m,o.opp),0);
-    const goed=goed0.filter(o=>o.opp>=groot*P.min && o.g.length>=grootst*P.inkt && Math.max(o.x1-o.x0+1, o.hh)>=velMin*P.minMaat);   // losse letters en kleine tekens vallen weg
+    const goed=goed0.filter(o=>o.opp>=groot*P.min && o.g.length>=grootst*P.inkt && Math.max(o.x1-o.x0+1, o.hh)>=velMin*P.minMaat
+      && !(Math.min(o.x1-o.x0+1, o.hh)<P.tekst*Math.max(w,h) && Math.max(o.x1-o.x0+1, o.hh)>=4*Math.min(o.x1-o.x0+1, o.hh)));   // losse letters, kleine tekens en regels tekst (bijschrift in een screenshot) vallen weg
+    // een ontwerp op een vel is rondom papier (wit shirt, laken of sneeuw naast huid of kleding niet)
     for(const o of goed){ let tot=0, ok=0; const x0=Math.max(0,o.x0-G), x1=Math.min(w-1,o.x1+G), y0=Math.max(0,o.y0-G), y1=Math.min(h-1,o.y1+G);
       for(let y=y0;y<=y1;y++) for(let xx=x0;xx<=x1;xx++){ const i=y*w+xx; tot++; if(!buiten[i] && (pap[i] || ink[i])) ok++; } o.om=ok/Math.max(1,tot); }
-    info.om=goed.map(o=>+o.om.toFixed(2));
-    const streep=goed.filter(o=>Math.min(o.x1-o.x0+1, o.hh)<P.streep*Math.max(o.x1-o.x0+1, o.hh)).length;   // lange dunne strepen = patroon (kleed, lijnen), geen vel
-    info.groepen=groepen.length; info.goed=goed.length; info.gat=G; info.streep=streep;
-    // een ontwerp op een vel is rondom papier (wit shirt, laken of sneeuw naast huid of kleding niet); minstens P.minN ontwerpen
-    const oms=goed.map(o=>o.om).sort((p,q)=>p-q), omMed=oms.length ? oms[oms.length>>1] : 0;
-    if(streep>=2 || goed.length>P.max || goed.length<P.minN || !oms.length || oms[0]<P.omMin || omMed<P.omMed) return null;
-    if(goed.length<2) return null;
+    const oms=goed.map(o=>o.om).sort((p,r)=>p-r), omMed=oms.length ? oms[oms.length>>1] : 0;
+    info.om=oms.map(v=>+v.toFixed(2)); info.groepen=groepen.length; info.goed=goed.length; info.gat=G;
+    if(goed.length>P.max || goed.length<P.minN || oms[0]<P.omMin || omMed<P.omMed) return null;
     // leesvolgorde: rijen van boven naar onder, binnen een rij van links naar rechts
-    goed.sort((p,q)=>p.cy-q.cy); const rijen=[];
+    goed.sort((p,r)=>p.cy-r.cy); const rijen=[];
     for(const o of goed){ const r=rijen[rijen.length-1]; if(r && o.cy-r[0].cy < 0.5*Math.max(r[0].hh, o.hh)) r.push(o); else rijen.push([o]); }
-    const volg=[].concat(...rijen.map(r=>r.sort((p,q)=>p.cx-q.cx)));
+    const volg=[].concat(...rijen.map(r=>r.sort((p,r2)=>p.cx-r2.cx)));
     // punten in fotopixels: de inkt, opgevuld met de helft van het gat (zoals een Tatnet-vlek)
     const s=1/a, hg=Math.max(1, G>>1), punten=volg.map(o=>{ const z=new Uint8Array(n), u=[];
       for(const i of o.g){ const yy=(i/w)|0, xx=i-yy*w; for(let dy=-hg;dy<=hg;dy++){ const y2=yy+dy; if(y2<0||y2>=h) continue;
