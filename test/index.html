@@ -27288,7 +27288,7 @@ async function verwijderVoorbeelden() {
     /* Een plek voor alle renders (scherm, startscherm, foto, filmpje, kaarten): het licht hoort bij de camera waarmee getekend wordt.
        Alleen de draaiing om de verticale as telt, zodat kantelen of van boven kijken het licht niet meeneemt. */
     const bij=(lamp, th, az, el)=>{ lamp.position.set(Math.cos(el)*Math.sin(th+az), Math.sin(el), Math.cos(el)*Math.cos(th+az)).multiplyScalar(4); lamp.updateMatrixWorld(); };
-    scene.onBeforeRender=(r, s, cam)=>{ huidHoofd(); lfStap();   // attributen per vertex (hoofd, AO, zones) VOOR het tekenen: tijdens het tekenen gemaakt koppelt three r128 ze niet meer
+    scene.onBeforeRender=(r, s, cam)=>{ huidHoofd(); lfStap(); f5Stap(cam);   // attributen per vertex (hoofd, AO, zones) VOOR het tekenen: tijdens het tekenen gemaakt koppelt three r128 ze niet meer
       const m=cam.matrixWorld.elements, ux=m[4], uz=m[6]; let zx=m[8], zz=m[10];
       if(zx*zx+zz*zz<0.02){ const t=m[9]>0 ? -1 : 1; zx=t*ux; zz=t*uz; }   // recht van boven of onder
       const th=Math.atan2(zx, zz); bij(key, th, LICHT.keyAz, LICHT.keyEl); bij(rim, th, LICHT.rimAz, LICHT.rimEl);
@@ -27693,6 +27693,215 @@ else if(uInk.x<0.5 && uInkF<1.0) gl_FragColor.rgb=mix(linearToOutputTexel(vec4(i
   }
   window.__tattiesInkt={ INK, zet:o=>Object.assign(INK, o||{}), herbouw:()=>{ for(const m of markers) rebuildMarker(m); return markers.length; }, leeftijd:(n)=>{ for(const o of body.children) if(o.material && o.material.userData.inkt) o.material.userData.leeftijd=n; } };
   /* INKT-HUID-EINDE */
+  /* HAAR-FIJN-BEGIN (bron haar_fijn.js, apply_upgrade_haar.py; upgrade fase 5, docs/upgrade/) ---- Haar, bril en stof ----
+     Vult de bestaande onderdelen aan zonder hun bouw te veranderen; alles hangt aan f5Stap (scene.onBeforeRender, elk beeld):
+     - Alpha-vuller: na alles wat getekend is wordt de alpha van het beeld 1 waar het model staat. Kaartjes met een doorzichtige textuur
+       (snor) schreven hun alpha in het beeld, en daar scheen de pagina (creme) doorheen: een bruine snor werd grijs. Ook nodig voor zachte
+       randen met alpha-to-coverage. Achtergrond blijft wat hij was (startscherm: doorzichtig).
+     - Haar-glans (Kajiya-Kay, twee lobben langs de haarrichting) en schaduw bij de wortel, voor de snor en de krullen van de afro.
+     - Afro: losse krul-kaartjes over de schil (de schil blijft de kern), zachte rand met alpha-to-coverage.
+     - Bril: echt metaal en getint glas dat de studio weerspiegelt.
+     - Stof van de onderbroek: weefsel en plooien in het licht (geen textuur nodig), schaduw onder de tailleband. Logo's niet aangeraakt.
+     Uit: window.__haarFijn=false (bij het bouwen); dev window.__tattiesHaarFijn. */
+  const F5={
+    snor:{ kleur:0.5, ruw:0.6, wortel:0.75, env:0.15, drempel:0.25 },                                  // kleur = factor op de haarkleur
+    glans:{ s1:0.035, e1:120, s2:0.07, e2:32, shift:0.10 },                        // primaire (wit) en secundaire (haarkleur) lob
+    afro:{ n:5200, maat:[0.020, 0.036], uit:[-0.25, 0.70],   /* variant B 'vol' (keuze eigenaar) */ kantel:0.9, kern:0.7, wortel:0.55, ruw:0.75, env:0.12 },
+    bril:{ goud:'#e3c27a', metaal:0.9, ruw:0.24, env:1.6, glas:'#1e2426', glasOp:0.86, glasEnv:1.2, glasRuw:0.03 },
+    stof:{ weef:0.00004, weefSchaal:2600, plooi:0.0009, plooiSchaal:[18, 110], band:[0.0, 0.03], bandAo:0.68 } };
+  const _f5Key=new THREE.Vector3(0,0,1), _f5KeyK=new THREE.Color(1,1,1), _f5Uit=new THREE.Vector4();
+  let _f5Lamp=null, _f5Vul=null;
+  function haarFijnAan(){ return window.__haarFijn!==false && currentGender==='mh'; }
+  /* ---- alpha-vuller: een driehoek over het hele beeld, alleen alpha, alleen waar iets dichterbij ligt dan de achtergrond ---- */
+  function f5AlphaVul(){
+    if(_f5Vul) return _f5Vul;
+    const g=new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([-1,-1,0, 3,-1,0, -1,3,0], 3));
+    const m=new THREE.ShaderMaterial({ vertexShader:'void main(){ gl_Position=vec4(position.xy, 0.9999, 1.0); }', fragmentShader:'void main(){ gl_FragColor=vec4(0.0,0.0,0.0,1.0); }',
+      transparent:true, depthWrite:false, depthTest:true, depthFunc:THREE.GreaterDepth, toneMapped:false });
+    const o=new THREE.Mesh(g, m); o.frustumCulled=false; o.renderOrder=1e9; o.name='alpha-vuller'; o.raycast=()=>{};
+    o.onBeforeRender=(r)=>{ r.getContext().colorMask(false,false,false,true); };
+    o.onAfterRender=(r)=>{ r.getContext().colorMask(true,true,true,true); };
+    scene.add(o); _f5Vul=o; return o;
+  }
+  /* ---- haar-glans en wortelschaduw (MeshStandardMaterial); wortel: 'uv' = v loopt van wortel (0) naar punt (1), of een attribuut aWortel ---- */
+  function haarShader(mat, o){
+    const W=o.wortel, attr=o.attr, hwExpr=o.hw || 'vUv.y';
+    mat.onBeforeCompile=sh=>{
+      sh.uniforms.uHKey={ value:_f5Key }; sh.uniforms.uHKeyK={ value:_f5KeyK };
+      sh.uniforms.uHGlans={ get value(){ const G=F5.glans; return _f5Uit.set(G.s1, G.e1, G.s2, G.e2); } };
+      sh.uniforms.uHShift={ get value(){ return F5.glans.shift; } }; sh.uniforms.uHWortel={ get value(){ return typeof W==='function' ? W() : W; } };
+      if(attr) sh.vertexShader=sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aWortel;\nvarying float vWortel;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWortel=aWortel;');
+      sh.fragmentShader=sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uHKey;\nuniform vec3 uHKeyK;\nuniform vec4 uHGlans;\nuniform float uHShift;\nuniform float uHWortel;'+(attr ? '\nvarying float vWortel;' : ''))
+        .replace('#include <color_fragment>', '#include <color_fragment>\n{ float hw='+(attr ? 'vWortel' : hwExpr)+'; diffuseColor.rgb*=mix(uHWortel, 1.0, smoothstep(0.0, 0.85, hw)); }')
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+{ vec3 Pv=-vViewPosition, dpx=dFdx(Pv), dpy=dFdy(Pv); vec2 dux=dFdx(vUv), duy=dFdy(vUv);
+  vec3 T=dpy*dux.x-dpx*duy.x; if(dot(T,T)<1e-14) T=cross(normal, vec3(0.0,1.0,0.0)); T=normalize(T-normal*dot(T,normal));   // haarrichting = dP/dv
+  vec3 V=normalize(vViewPosition), L=normalize(uHKey), H=normalize(L+V);
+  vec3 T1=normalize(T+normal*uHShift), T2=normalize(T-normal*uHShift*1.5);
+  float th1=dot(T1,H), th2=dot(T2,H), nl=clamp(dot(normal,L)*0.5+0.5, 0.0, 1.0);
+  float k1=pow(sqrt(max(0.0,1.0-th1*th1)), uHGlans.y)*uHGlans.x, k2=pow(sqrt(max(0.0,1.0-th2*th2)), uHGlans.w)*uHGlans.z;
+  reflectedLight.directSpecular=vec3(0.0); reflectedLight.indirectSpecular*=0.2;   // gewone glans uit: op donker haar won die van de kleur (blauwig tegenlicht)
+  reflectedLight.directSpecular+=uHKeyK*nl*(vec3(k1)+k2*diffuseColor.rgb*1.5); }`);
+    };
+    mat.customProgramCacheKey=()=>'haar5:'+(attr ? 'a' : hwExpr);
+    mat.extensions={ derivatives:true };
+    return mat;
+  }
+  /* ---- snor ---- */
+  function f5Snor(){
+    if(snorObj && snorObj.__f5){ snorObj.__f5.mat.color.copy(snorObj.__f5.oud.color).multiplyScalar(F5.snor.kleur/0.5); return; }   // oud = haarkleur x 0,5 (SNOR_DONKER)
+    if(!snorObj) return; const mesh=snorObj.groep.children[0], oud=mesh && mesh.material; if(!oud || !oud.map) return;
+    const mat=haarShader(new THREE.MeshStandardMaterial({ map:oud.map, color:oud.color.clone(), roughness:F5.snor.ruw, metalness:0, envMapIntensity:F5.snor.env, side:THREE.DoubleSide,
+      alphaTest:F5.snor.drempel, polygonOffset:true,   /* geen alpha-to-coverage: gaf donkere blokjes tussen de lagen kaartjes */ polygonOffsetFactor:-1, polygonOffsetUnits:-4 }), { wortel:()=>F5.snor.wortel, attr:false, hw:'clamp((1.0-vUv.y)/0.42, 0.0, 1.0)' });
+    mesh.material=mat; snorObj.__f5={ oud, mat };
+    const dis=snorObj.dispose; snorObj.dispose=()=>{ mat.dispose(); dis(); };
+  }
+  /* ---- afro: krul-kaartjes ---- */
+  let _f5KrulTex=null;
+  function f5KrulTex(){   // 2x2 varianten van een bosje dichte krullen; grijs met alpha, de haarkleur komt uit het materiaal
+    if(_f5KrulTex) return _f5KrulTex;
+    const N=512, H=N/2, cv=document.createElement('canvas'); cv.width=N; cv.height=N; const x=cv.getContext('2d');
+    let z=1234567; const r=()=>{ z=(Math.imul(z,1103515245)+12345)>>>0; return z/4294967296; };
+    x.lineCap='round';
+    for(let cel=0; cel<4; cel++){ const ox=(cel%2)*H, oy=(cel>>1)*H, mx=ox+H/2, my=oy+H*0.55;
+      x.save(); x.beginPath(); x.rect(ox, oy, H, H); x.clip();
+      for(let s=0; s<520; s++){   // een krulletje: 1-2 slagen van een kleine spiraal, dichter in het midden van het bosje
+        const a=r()*6.283, d=Math.pow(r(), 0.7)*H*0.44, cx=mx+Math.cos(a)*d, cy=my+Math.sin(a)*d*0.95, R=H*(0.018+0.03*r()), sl=(1.1+r()*1.2)*6.283, ph=r()*6.283;
+        const rand=d/(H*0.44), lum=150+Math.round(105*r()); x.strokeStyle='rgb('+lum+','+lum+','+lum+')';
+        x.beginPath(); for(let t=0; t<=1.0001; t+=0.02){ const q=ph+t*sl, rr=R*(0.55+0.45*t); const xx=cx+Math.cos(q)*rr+t*R*0.8, yy=cy+Math.sin(q)*rr*0.8-t*R*1.6;
+          if(t===0) x.moveTo(xx, yy); else x.lineTo(xx, yy); }
+        x.lineWidth=1.5+1.6*r(); x.globalAlpha=(1.0-0.6*rand*rand)*(0.75+0.25*r()); x.stroke(); }
+      x.restore(); }
+    x.globalAlpha=1;
+    const t=new THREE.CanvasTexture(cv); t.encoding=THREE.sRGBEncoding; t.anisotropy=Math.min(4, renderer.capabilities.getMaxAnisotropy()); _f5KrulTex=t; return t;
+  }
+  function f5Afro(){
+    const H=haarObj; if(!H || H.stijl!=='afro' || H.nieuw || !H.groep || !H.groep.geometry) return;
+    const sg=H.groep.geometry, pos=sg.attributes.position, nor=sg.attributes.normal, idx=sg.index && sg.index.array; if(!pos || !nor || !idx) return;
+    let K=H.__f5;
+    if(!K){
+      const A=F5.afro; let z=987654321; const r=()=>{ z=(Math.imul(z,1664525)+1013904223)>>>0; return z/4294967296; };
+      // dikte van de schil per vertex (afstand tot de dichtste huid): dun bij de haarlijn = kleine kaartjes
+      const huid=pickMeshes[0].geometry.attributes.position.array, P=pos.array, nV=pos.count, dik=new Float32Array(nV);
+      const cel=0.02, grid=new Map(), sl=(a,b,c)=>((a+512)*1024+(b+512))*1024+(c+512); let ymin=1e9; for(let i=0;i<nV;i++) ymin=Math.min(ymin, P[i*3+1]);
+      for(let i=0;i<huid.length;i+=3){ if(huid[i+1]<ymin-0.06) continue; const k=sl(Math.floor(huid[i]/cel), Math.floor(huid[i+1]/cel), Math.floor(huid[i+2]/cel)); let L=grid.get(k); if(!L) grid.set(k, L=[]); L.push(i); }
+      for(let i=0;i<nV;i++){ const x=P[i*3], y=P[i*3+1], zz=P[i*3+2], cx=Math.floor(x/cel), cy=Math.floor(y/cel), cz=Math.floor(zz/cel); let b=1e9;
+        for(let r2=1; r2<=4 && b>1e8; r2++) for(let a=-r2;a<=r2;a++) for(let c=-r2;c<=r2;c++) for(let d=-r2;d<=r2;d++){ const L=grid.get(sl(cx+a, cy+c, cz+d)); if(!L) continue;
+          for(const j of L){ const dx=huid[j]-x, dy=huid[j+1]-y, dz=huid[j+2]-zz, q=dx*dx+dy*dy+dz*dz; if(q<b) b=q; } }
+        dik[i]=Math.sqrt(b); }
+      // kaartjes over de buitenkant, naar oppervlak verdeeld
+      const nT=idx.length/3, cum=new Float64Array(nT); let tot=0;
+      for(let t=0;t<nT;t++){ const a=idx[t*3]*3, b=idx[t*3+1]*3, c=idx[t*3+2]*3, ux=P[b]-P[a], uy=P[b+1]-P[a+1], uz=P[b+2]-P[a+2], vx=P[c]-P[a], vy=P[c+1]-P[a+1], vz=P[c+2]-P[a+2];
+        const d=(dik[idx[t*3]]+dik[idx[t*3+1]]+dik[idx[t*3+2]])/3; tot+=0.5*Math.hypot(uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)*Math.max(0, Math.min(1, (Math.min(dik[idx[t*3]], dik[idx[t*3+1]], dik[idx[t*3+2]])-0.006)/0.015)); cum[t]=tot; }
+      const n=A.n, kaart=[];
+      for(let k=0;k<n;k++){ const w=r()*tot; let lo=0, hi=nT-1; while(lo<hi){ const m=(lo+hi)>>1; if(cum[m]<w) lo=m+1; else hi=m; }
+        let b1=r(), b2=r(); if(b1+b2>1){ b1=1-b1; b2=1-b2; }
+        kaart.push({ t:lo, b:[1-b1-b2, b1, b2], hoek:r()*6.283, kantel:(r()-0.5)*2*A.kantel, kantelR:r()*6.283, maat:A.maat[0]+(A.maat[1]-A.maat[0])*r(),
+          uit:A.uit[0]+(A.uit[1]-A.uit[0])*r(), cel:Math.floor(r()*4) }); }
+      const g=new THREE.BufferGeometry(), V=n*8, Q=new Float32Array(V*3), NN=new Float32Array(V*3), U=new Float32Array(V*2), WT=new Float32Array(V), I=new Uint32Array(n*12);
+      for(let k=0;k<n;k++){ const c=kaart[k].cel, u0=(c%2)*0.5, v0=(c>>1)*0.5;
+        for(let q=0;q<2;q++){ const o=k*8+q*4; U.set([u0, v0, u0+0.5, v0, u0+0.5, v0+0.5, u0, v0+0.5], o*2);   // wortel onder in de cel = v laag (flipY)
+          WT.set([0,0,1,1], o); I.set([o,o+1,o+2, o,o+2,o+3], k*12+q*6); } }
+      g.setAttribute('position', new THREE.BufferAttribute(Q,3)); g.setAttribute('normal', new THREE.BufferAttribute(NN,3)); g.setAttribute('uv', new THREE.BufferAttribute(U,2));
+      g.setAttribute('aWortel', new THREE.BufferAttribute(WT,1)); g.setIndex(new THREE.BufferAttribute(I,1));
+      const mat=haarShader(new THREE.MeshStandardMaterial({ map:f5KrulTex(), color:0x4a2e1c, roughness:A.ruw, metalness:0, envMapIntensity:A.env, side:THREE.DoubleSide, alphaTest:0.02, alphaToCoverage:true }),
+        { wortel:()=>F5.afro.wortel, attr:true });
+      const m=new THREE.Mesh(g, mat); m.frustumCulled=false; m.name='afro-krullen'; m.renderOrder=0; H.groep.add(m);
+      K=H.__f5={ kaart, g, mat, m, ver:-1, dik };
+      const dis=H.dispose; H.dispose=()=>{ g.dispose(); mat.dispose(); dis(); };
+      // de schil wordt de kern: donkerder (schaduw binnen in het haar)
+      const sm=H.groep.material, sv=sm.onBeforeCompile, sk=sm.customProgramCacheKey;
+      if(!sm.__f5kern){ sm.__f5kern=true; sm.onBeforeCompile=sh=>{ if(sv) sv(sh); sh.uniforms.uKern={ get value(){ return F5.afro.kern; } };
+        sh.fragmentShader=sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uKern;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb*=uKern;'); };
+      sm.customProgramCacheKey=()=>(sk ? sk() : '')+':kern'; sm.needsUpdate=true; }
+    }
+    K.mat.color.copy(H.groep.material.color);
+    { const q=(typeof KWAL!=='undefined') ? KWAL.n : 2;   // kwaliteit (fase 2): hoog alle krullen, middel ruim de helft (willekeurig verdeeld), laag alleen de schil
+      K.m.visible=q>0; const n=q>1 ? K.kaart.length : Math.floor(K.kaart.length*0.55); if(K.n!==n){ K.n=n; K.g.setDrawRange(0, n*12); } }
+    if(K.ver===pos.version) return; K.ver=pos.version;
+    const P=pos.array, Nm=nor.array, Q=K.g.attributes.position.array, NN=K.g.attributes.normal.array, A=F5.afro;
+    const n=new THREE.Vector3(), t=new THREE.Vector3(), b=new THREE.Vector3(), d=new THREE.Vector3(), e=new THREE.Vector3(), p=new THREE.Vector3(), tmp=new THREE.Vector3();
+    for(let k=0;k<K.kaart.length;k++){ const C=K.kaart[k], ia=idx[C.t*3]*3, ib=idx[C.t*3+1]*3, ic=idx[C.t*3+2]*3, w=C.b;
+      p.set(w[0]*P[ia]+w[1]*P[ib]+w[2]*P[ic], w[0]*P[ia+1]+w[1]*P[ib+1]+w[2]*P[ic+1], w[0]*P[ia+2]+w[1]*P[ib+2]+w[2]*P[ic+2]);
+      n.set(w[0]*Nm[ia]+w[1]*Nm[ib]+w[2]*Nm[ic], w[0]*Nm[ia+1]+w[1]*Nm[ib+1]+w[2]*Nm[ic+1], w[0]*Nm[ia+2]+w[1]*Nm[ib+2]+w[2]*Nm[ic+2]).normalize();
+      t.set(P[ib]-P[ia], P[ib+1]-P[ia+1], P[ib+2]-P[ia+2]); t.addScaledVector(n, -t.dot(n)).normalize(); b.crossVectors(n, t);
+      // richting van het kaartje: de normaal, wat gekanteld
+      tmp.copy(t).multiplyScalar(Math.cos(C.kantelR)).addScaledVector(b, Math.sin(C.kantelR));
+      d.copy(n).multiplyScalar(Math.cos(C.kantel)).addScaledVector(tmp, Math.sin(C.kantel)).normalize();
+      const dd=Math.min(K.dik[idx[C.t*3]], K.dik[idx[C.t*3+1]], K.dik[idx[C.t*3+2]]), s=C.maat*Math.max(0.3, Math.min(1, dd/0.03));
+      for(let q=0;q<2;q++){ const h=C.hoek+q*1.5708;
+        e.copy(t).multiplyScalar(Math.cos(h)).addScaledVector(b, Math.sin(h)); e.addScaledVector(d, -e.dot(d)).normalize();
+        const o=(k*8+q*4)*3, basis=s*(C.uit-0.35), top=s*(C.uit+0.65), half=s*0.45;
+        const zet=(j, ue, ve)=>{ Q[o+j*3]=p.x+e.x*half*ue+d.x*ve; Q[o+j*3+1]=p.y+e.y*half*ue+d.y*ve; Q[o+j*3+2]=p.z+e.z*half*ue+d.z*ve;
+          NN[o+j*3]=n.x; NN[o+j*3+1]=n.y; NN[o+j*3+2]=n.z; };
+        zet(0,-1,basis); zet(1,1,basis); zet(2,1,top); zet(3,-1,top); } }
+    K.g.attributes.position.needsUpdate=true; K.g.attributes.normal.needsUpdate=true; K.g.computeBoundingSphere();
+  }
+  /* ---- bril ---- */
+  function f5Bril(){
+    if(!brilObj || brilObj.__f5) return; const mats=Array.isArray(brilObj.groep.material) ? brilObj.groep.material : [brilObj.groep.material]; const B=F5.bril;
+    const env=(typeof LichaamHorloge!=='undefined' && LichaamHorloge.omgeving) ? LichaamHorloge.omgeving(renderer) : null, ES=(typeof LichaamHorloge!=='undefined' && LichaamHorloge.ENV_SCHAAL) || 1;
+    for(const m of mats){ if(!m || !m.isMeshStandardMaterial) continue; const glas=m.metalness<0.5;   // niet op transparent: tijdens het invloeien is ook het montuur even doorzichtig
+      if(env && glas) m.envMap=env;
+      if(glas){ m.color.set(B.glas).convertSRGBToLinear(); m.opacity=B.glasOp; m.roughness=B.glasRuw; m.envMapIntensity=B.glasEnv*ES; m.userData.f5Op=B.glasOp; }
+      else { m.color.set(B.goud).convertSRGBToLinear(); m.metalness=B.metaal; m.roughness=B.ruw; m.envMapIntensity=B.env; }
+      m.needsUpdate=true; }
+    brilObj.__f5=true;
+  }
+  /* ---- stof: weefsel, plooien, schaduw onder de band ---- */
+  function stofReliefShader(sh, band){
+    sh.uniforms.uStofF={ get value(){ const S=F5.stof; return _f5Uit.set(S.weef, S.weefSchaal, S.plooi, 0); } };
+    sh.uniforms.uStofP={ value:new THREE.Vector2(F5.stof.plooiSchaal[0], F5.stof.plooiSchaal[1]) };
+    sh.uniforms.uStofB={ get value(){ return F5.stof.bandAo; } };
+    sh.vertexShader=sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vStofP;'+(band ? '' : '\nattribute float aBand;\nvarying float vBand;'))
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStofP=position;'+(band ? '' : ' vBand=aBand;'));
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vStofP;${band ? '' : '\nvarying float vBand;'}
+uniform vec4 uStofF; uniform vec2 uStofP; uniform float uStofB;
+float sH(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float sR(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(sH(i), sH(i+vec3(1,0,0)), f.x), mix(sH(i+vec3(0,1,0)), sH(i+vec3(1,1,0)), f.x), f.y),
+             mix(mix(sH(i+vec3(0,0,1)), sH(i+vec3(1,0,1)), f.x), mix(sH(i+vec3(0,1,1)), sH(i+vec3(1,1,1)), f.x), f.y), f.z); }
+vec3 sRelief(vec3 p, vec3 n, vec2 d, float fd){ vec3 sx=dFdx(p), sy=dFdy(p), r1=cross(sy,n), r2=cross(n,sx); float det=dot(sx,r1)*fd; return normalize(abs(det)*n-sign(det)*(d.x*r1+d.y*r2)); }`)
+      .replace('#include <color_fragment>', '#include <color_fragment>'+(band ? '' : '\ndiffuseColor.rgb*=mix(uStofB, 1.0, smoothstep(0.0, 1.0, vBand));'))
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{ vec3 q=vStofP; float wv=sin(q.x*uStofF.y)*sin(q.y*uStofF.y)+sin(q.z*uStofF.y)*sin(q.y*uStofF.y*1.07);
+  float fv=1.0-smoothstep(0.3, 1.0, length(fwidth(q*uStofF.y))*0.5);   // weefsel vloeit weg als het kleiner dan een pixel wordt
+  ${band ? 'float pl=0.0;' : 'float pl=sR(vec3(q.x*uStofP.x, q.y*uStofP.y, q.z*uStofP.x))*0.7+sR(vec3(q.x*uStofP.x*2.1+3.0, q.y*uStofP.y*1.9, q.z*uStofP.x*2.1))*0.3;'}
+  float hh=wv*uStofF.x*fv+pl*uStofF.z;
+  normal=sRelief(-vViewPosition, normal, vec2(dFdx(hh), dFdy(hh)), faceDirection); }`);
+  }
+  function f5Stof(){
+    const grp=underwearMesh; if(!grp || grp.__f5 || !grp.userData || !grp.userData.boxer) return;
+    let stof=null, band=null; for(const o of grp.children){ if(!o.isMesh || o.userData.logo) continue; if(o.userData.band) band=o; else if(!stof) stof=o; }
+    if(!stof) return;
+    // afstand van elke stof-vertex tot de dichtste vertex van de band: schaduw tot ~3,5 cm onder de band
+    const sp=stof.geometry.attributes.position.array, ns=sp.length/3, aB=new Float32Array(ns).fill(1);
+    if(band){ const bp=band.geometry.attributes.position.array, S=F5.stof.band, NB=72, onder=new Float32Array(NB).fill(1e9);   // onderkant van de band per hoek rond het lichaam
+      let mx=0, mz=0; for(let j=0;j<bp.length;j+=3){ mx+=bp[j]; mz+=bp[j+2]; } mx/=bp.length/3; mz/=bp.length/3;
+      const vak=(x,z)=>((Math.floor((Math.atan2(z-mz, x-mx)/6.2832+0.5)*NB)%NB)+NB)%NB;
+      for(let j=0;j<bp.length;j+=3){ const k=vak(bp[j], bp[j+2]); if(bp[j+1]<onder[k]) onder[k]=bp[j+1]; }
+      for(let k=0;k<NB;k++) if(onder[k]>1e8){ for(let d=1; d<NB/2; d++){ const a=onder[(k+d)%NB], b=onder[(k-d+NB)%NB]; if(a<1e8||b<1e8){ onder[k]=Math.min(a,b); break; } } }
+      for(let i=0;i<ns;i++){ const d=onder[vak(sp[i*3], sp[i*3+2])]-sp[i*3+1]; aB[i]=Math.min(1, Math.max(0, (d-S[0])/(S[1]-S[0]))); } }
+    stof.geometry.setAttribute('aBand', new THREE.BufferAttribute(aB, 1));
+    for(const [o, isBand] of [[stof, false], [band, true]]){ if(!o) continue; const m=o.material, vorig=m.onBeforeCompile, sleutel=m.customProgramCacheKey;
+      m.onBeforeCompile=sh=>{ if(vorig) vorig(sh); stofReliefShader(sh, isBand); }; m.customProgramCacheKey=()=>(sleutel ? sleutel() : '')+':f5'+(isBand ? 'b' : 's');
+      m.extensions={ derivatives:true }; m.needsUpdate=true; }
+    grp.__f5=true;
+  }
+  const _f5T={ snor:0, afro:0, bril:0, stof:0 }, _f5Delen=[['snor',()=>f5Snor()],['afro',()=>f5Afro()],['bril',()=>f5Bril()],['stof',()=>f5Stof()]];   // langste stap per onderdeel (ms), voor de meting
+  function f5Stap(cam){
+    if(!haarFijnAan()) return;
+    f5AlphaVul();
+    if(!_f5Lamp){ let b=null; scene.traverse(o=>{ if(o.isDirectionalLight && (!b || o.intensity>b.intensity)) b=o; }); _f5Lamp=b; }
+    if(_f5Lamp && cam){ _f5Key.copy(_f5Lamp.position).sub(_f5Lamp.target.position).normalize().transformDirection(cam.matrixWorldInverse); _f5KeyK.copy(_f5Lamp.color).multiplyScalar(_f5Lamp.intensity); }
+    if(herstelLoopt || !hersteldOoit) return;   // eerst de tattoos (opstarttijd); daarna een keer de onderdelen
+    try{ for(const [k,f] of _f5Delen){ const a=performance.now(); f(); const d=performance.now()-a; if(d>_f5T[k]) _f5T[k]=+d.toFixed(1); } }catch(e){ if(!f5Stap.fout){ f5Stap.fout=1; console.error('haar-fijn', e); } }
+  }
+  window.__tattiesHaarFijn={ F5, tijd:_f5T, opnieuw:()=>{ const K=haarObj && haarObj.__f5; if(!K) return; K.m.parent && K.m.parent.remove(K.m); K.g.dispose(); K.mat.dispose(); haarObj.__f5=null; }, info:()=>({ snor:!!(snorObj && snorObj.__f5), afro:!!(haarObj && haarObj.__f5 && haarObj.__f5.kaart.length),
+    bril:!!(brilObj && brilObj.__f5), stof:!!(underwearMesh && underwearMesh.__f5), vul:!!_f5Vul }) };
+  /* HAAR-FIJN-EINDE */
   /* WENKBRAUW-3D-BEGIN (apply_wenkbrauw.py): MakeHuman-wenkbrauwen (Mindfront, CC0), echte haartjes; kind van modelRoot */
   var wbObj=null, wbPak=null;
   const WB={ dik:0.00006, donker:0.55, ruw:0.85 };   // dik = m extra langs de normaal, donker = haarkleur x donker
