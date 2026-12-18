@@ -27578,10 +27578,9 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
     Object.defineProperty(m,'material',{ configurable:true, get:()=>bron.material, set:()=>{} });
     Object.defineProperty(m,'renderOrder',{ configurable:true, get:()=>bron.renderOrder, set:()=>{} });
   }
-  /* Tattoo: elk stukje in zijn basisdriehoek zoeken, op de randen van de vier deeldriehoeken knippen en verplaatsen. null = geen wikkel-decal. */
-  function lfDecal(geo, mesh){
-    const pa=geo.attributes.position, uv=geo.attributes.uv; if(!pa || geo.index || !uv) return null;
-    const T=lfTopo, I=T.bron, A=pa.array, U=uv.array, nD=pa.count/3, g=mesh.geometry, W=mesh.matrixWorld.elements, B=g.attributes.position.array, F=mesh.__fijn.geometry, Q=F.attributes.position.array, QN=F.attributes.normal.array;
+  /* Zoeken in welke basisdriehoek een punt ligt (wereldcoordinaten), beperkt tot de doos rond de punten A. */
+  function lfZoeker(A, mesh){
+    const T=lfTopo || lfTopologie(mesh.geometry), I=T.bron, W=mesh.matrixWorld.elements, B=mesh.geometry.attributes.position.array;
     const wx=(a,i)=>W[0]*a[i]+W[4]*a[i+1]+W[8]*a[i+2]+W[12], wy=(a,i)=>W[1]*a[i]+W[5]*a[i+1]+W[9]*a[i+2]+W[13], wz=(a,i)=>W[2]*a[i]+W[6]*a[i+1]+W[10]*a[i+2]+W[14];
     let x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9; for(let i=0;i<A.length;i+=3){ x0=Math.min(x0,A[i]); x1=Math.max(x1,A[i]); y0=Math.min(y0,A[i+1]); y1=Math.max(y1,A[i+1]); z0=Math.min(z0,A[i+2]); z1=Math.max(z1,A[i+2]); }
     const C=0.012, cel=new Map(), e=1e-4; const kan=[];
@@ -27591,22 +27590,41 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
       for(let i=Math.floor((lx-e)/C);i<=Math.floor((hx+e)/C);i++) for(let j=Math.floor((ly-e)/C);j<=Math.floor((hy+e)/C);j++) for(let k=Math.floor((lz-e)/C);k<=Math.floor((hz+e)/C);k++){ const s=(i+512)*1048576+(j+512)*1024+(k+512); let r=cel.get(s); if(!r) cel.set(s, r=[]); r.push(n); } }
     const bar=(K,x,y,z)=>{ const px=x-K.ax, py=y-K.ay, pz=z-K.az, uu=K.ux*K.ux+K.uy*K.uy+K.uz*K.uz, uw=K.ux*K.vx+K.uy*K.vy+K.uz*K.vz, vv=K.vx*K.vx+K.vy*K.vy+K.vz*K.vz, pu=px*K.ux+py*K.uy+pz*K.uz, pv=px*K.vx+py*K.vy+pz*K.vz, d=uu*vv-uw*uw; if(!(d>1e-18)) return null;
       const v=(vv*pu-uw*pv)/d, w=(uu*pv-uw*pu)/d, rx=px-v*K.ux-w*K.vx, ry=py-v*K.uy-w*K.vy, rz=pz-v*K.uz-w*K.vz; return [1-v-w, v, w, Math.sqrt(rx*rx+ry*ry+rz*rz)]; };
+    const zoek=(x,y,z)=>{ const r=cel.get((Math.floor(x/C)+512)*1048576+(Math.floor(y/C)+512)*1024+(Math.floor(z/C)+512)); let best=null, bs=2e-5;
+      if(r) for(const n of r){ const K=kan[n], b=bar(K,x,y,z); if(b && b[0]>-0.002 && b[1]>-0.002 && b[2]>-0.002 && b[3]<bs){ bs=b[3]; best=K; } } return best; };
+    return { T, I, zoek, bar, wx, wy, wz };
+  }
+  /* fase 4: de huidgegevens die de inkt nodig heeft om hetzelfde licht als de huid te krijgen ('uv' van het lichaam heet op de tattoo aHuv) */
+  function lfInktAttr(G){ return ['uv','spBasis','aHuidHoofd','aAO','aZone'].map(n=>({ naam:n==='uv' ? 'aHuv' : n, A:G.attributes[n] })).filter(x=>x.A).map(x=>({ naam:x.naam, n:x.A.itemSize, s:x.A.array, Soort:x.A.array.constructor===Float32Array ? Float32Array : x.A.array.constructor, norm:x.A.normalized })); }
+  function lfInktZet(geo, EX, uX, uOk){ EX.forEach((x,i)=>geo.setAttribute(x.naam, new THREE.BufferAttribute(new Float32Array(uX[i]), x.n))); geo.setAttribute('aInkOk', new THREE.BufferAttribute(new Float32Array(uOk), 1)); }
+  /* Zonder fijn lichaam (kwaliteit laag, losse ledemaat): dezelfde huidgegevens op de tattoo zelf, uit de basisdriehoeken. */
+  function lfInktBasis(geo, mesh){
+    const pa=geo.attributes.position; if(!pa || geo.index) return false; const A=pa.array, n=pa.count, { I, zoek, bar }=lfZoeker(A, mesh), EX=lfInktAttr(mesh.geometry), uX=EX.map(()=>[]), uOk=[];
+    for(let v=0;v<n;v++){ const K=zoek(A[v*3],A[v*3+1],A[v*3+2]); const b=K && bar(K,A[v*3],A[v*3+1],A[v*3+2]);
+      EX.forEach((x,i)=>{ for(let j=0;j<x.n;j++){ let s=0; if(b) for(let k=0;k<3;k++) s+=b[k]*x.s[I[K.t*3+k]*x.n+j]; uX[i].push(s); } }); uOk.push(b ? 1 : 0); }
+    lfInktZet(geo, EX, uX, uOk); return true;
+  }
+  /* Tattoo: elk stukje in zijn basisdriehoek zoeken, op de randen van de vier deeldriehoeken knippen en verplaatsen. null = geen wikkel-decal. */
+  function lfDecal(geo, mesh){
+    const pa=geo.attributes.position, uv=geo.attributes.uv; if(!pa || geo.index || !uv) return null;
+    const A=pa.array, U=uv.array, nD=pa.count/3, F=mesh.__fijn.geometry, Q=F.attributes.position.array, QN=F.attributes.normal.array;
+    const { T, I, zoek, bar, wx, wy, wz }=lfZoeker(A, mesh), EX=lfInktAttr(F), uX=EX.map(()=>[]), uOk=[];
     const uP=[], uN=[], uU=[]; let mis=0;
     const knip=(poly, f)=>{ const r=[]; for(let i=0;i<poly.length;i++){ const p=poly[i], q=poly[(i+1)%poly.length], dp=f(p), dq=f(q); if(dp>=0) r.push(p); if((dp>=0)!==(dq>=0)){ const s=dp/(dp-dq); r.push(p.map((v,k)=>v+(q[k]-v)*s)); } } return r; };
     const K4=[ [p=>p[0]-0.5], [p=>p[1]-0.5], [p=>p[2]-0.5], [p=>0.5-p[0], p=>0.5-p[1], p=>0.5-p[2]] ];
-    for(let d=0;d<nD;d++){ const o=d*9, qx=(A[o]+A[o+3]+A[o+6])/3, qy=(A[o+1]+A[o+4]+A[o+7])/3, qz=(A[o+2]+A[o+5]+A[o+8])/3;
-      const r=cel.get((Math.floor(qx/C)+512)*1048576+(Math.floor(qy/C)+512)*1024+(Math.floor(qz/C)+512)); let best=null, bs=2e-5;
-      if(r) for(const n of r){ const K=kan[n], b=bar(K,qx,qy,qz); if(b && b[0]>-0.002 && b[1]>-0.002 && b[2]>-0.002 && b[3]<bs){ bs=b[3]; best=K; } }
-      const uo=d*6; if(!best){ mis++; for(let k=0;k<9;k++){ uP.push(A[o+k]); uN.push(0); } for(let k=0;k<6;k++) uU.push(U[uo+k]); continue; }
+    for(let d=0;d<nD;d++){ const o=d*9, best=zoek((A[o]+A[o+3]+A[o+6])/3, (A[o+1]+A[o+4]+A[o+7])/3, (A[o+2]+A[o+5]+A[o+8])/3);
+      const uo=d*6; if(!best){ mis++; for(let k=0;k<9;k++){ uP.push(A[o+k]); uN.push(0); } for(let k=0;k<6;k++) uU.push(U[uo+k]); for(let k=0;k<3;k++){ EX.forEach((x,i)=>{ for(let j=0;j<x.n;j++) uX[i].push(0); }); uOk.push(0); } continue; }
       const t=best.t, hoek=[I[t*3],I[t*3+1],I[t*3+2]], md=[T.M[t*3],T.M[t*3+1],T.M[t*3+2]];   // md: ab, bc, ca
       const poly0=[0,1,2].map(k=>{ const b=bar(best,A[o+k*3],A[o+k*3+1],A[o+k*3+2]); return [b[0],b[1],b[2],U[uo+k*2],U[uo+k*2+1]]; });
       for(let s=0;s<4;s++){ let p=poly0; for(const f of K4[s]){ p=knip(p,f); if(p.length<3) break; } if(p.length<3) continue;
         const V=s===0 ? [hoek[0],md[0],md[2]] : s===1 ? [md[0],hoek[1],md[1]] : s===2 ? [md[2],md[1],hoek[2]] : [md[0],md[1],md[2]];
         const G=p.map(q=>{ const w=s===0 ? [q[0]-q[1]-q[2],2*q[1],2*q[2]] : s===1 ? [2*q[0],q[1]-q[0]-q[2],2*q[2]] : s===2 ? [2*q[0],2*q[1],q[2]-q[0]-q[1]] : [1-2*q[2],1-2*q[0],1-2*q[1]]; const r=[0,0,0,0,0,0];
-          for(let k=0;k<3;k++){ const i=V[k]*3; r[0]+=w[k]*Q[i]; r[1]+=w[k]*Q[i+1]; r[2]+=w[k]*Q[i+2]; r[3]+=w[k]*QN[i]; r[4]+=w[k]*QN[i+1]; r[5]+=w[k]*QN[i+2]; } return [wx(r,0),wy(r,0),wz(r,0),r[3],r[4],r[5],q[3],q[4]]; });
-        for(let j=1;j+1<G.length;j++) for(const q of [G[0],G[j],G[j+1]]){ uP.push(q[0],q[1],q[2]); uN.push(q[3],q[4],q[5]); uU.push(q[6],q[7]); } } }
+          for(let k=0;k<3;k++){ const i=V[k]*3; r[0]+=w[k]*Q[i]; r[1]+=w[k]*Q[i+1]; r[2]+=w[k]*Q[i+2]; r[3]+=w[k]*QN[i]; r[4]+=w[k]*QN[i+1]; r[5]+=w[k]*QN[i+2]; }
+          const x=EX.map(X=>{ const u=new Array(X.n).fill(0); for(let k=0;k<3;k++) for(let j=0;j<X.n;j++) u[j]+=w[k]*X.s[V[k]*X.n+j]; return u; });
+          return [wx(r,0),wy(r,0),wz(r,0),r[3],r[4],r[5],q[3],q[4],x]; });
+        for(let j=1;j+1<G.length;j++) for(const q of [G[0],G[j],G[j+1]]){ uP.push(q[0],q[1],q[2]); uN.push(q[3],q[4],q[5]); uU.push(q[6],q[7]); q[8].forEach((u,i)=>uX[i].push(...u)); uOk.push(1); } } }
     if(mis>nD*0.2) return null;   // geen wikkel-decal (oude projectie, platte sticker): zo laten
-    const f=new THREE.BufferGeometry(); f.setAttribute('position',new THREE.Float32BufferAttribute(uP,3)); f.setAttribute('normal',new THREE.Float32BufferAttribute(uN,3)); f.setAttribute('uv',new THREE.Float32BufferAttribute(uU,2)); f.__mis=mis; return f;
+    const f=new THREE.BufferGeometry(); f.setAttribute('position',new THREE.Float32BufferAttribute(uP,3)); f.setAttribute('normal',new THREE.Float32BufferAttribute(uN,3)); f.setAttribute('uv',new THREE.Float32BufferAttribute(uU,2)); lfInktZet(f, EX, uX, uOk); f.__mis=mis; return f;
   }
   function lfToon(o, aan){ const m=o.__fijn; o.layers.set(aan && m ? 1 : 0); if(m) m.visible=!!aan; }
   function lfStap(){   // voor elk beeld (scene.onBeforeRender): alleen werk als er iets veranderd is
@@ -27617,7 +27635,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
       const m=mesh.__fijn; mesh.updateWorldMatrix(true,false); m.matrix.copy(mesh.matrix); m.matrixWorld.copy(mesh.matrixWorld); m.visible=mesh.visible; mesh.layers.set(1); }
     else lfToon(mesh, false);
     for(const o of body.children){ if(!o.userData || !o.userData.huidDecal) continue;
-      if(!aan){ if(o.__fijn) lfToon(o, false); continue; }
+      if(!aan){ if(o.__fijn) lfToon(o, false); if(o.material && o.material.userData.inkt && (o.__inktVer!==mesh.geometry.attributes.position.version || o.__inktGeo!==o.geometry) && !genAan()){ o.__inktVer=mesh.geometry.attributes.position.version; o.__inktGeo=o.geometry; try{ lfInktBasis(o.geometry, mesh); }catch(e){ console.error('inkt', e); } } continue; }
       const g=o.geometry; if(o.__fijnBron!==g || (o.__fijnVer!==lfVer && !genAan())){   // in de generator volgen tattoos stijf tot het loslaten
         o.__fijnBron=g; o.__fijnVer=lfVer; if(o.__fijn){ o.remove(o.__fijn); o.__fijn.geometry.dispose(); o.__fijn=null; }
         let f=null; try{ f=lfDecal(g, mesh); }catch(e){ console.error('fijne tattoo', e); }
@@ -27626,6 +27644,55 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
   }
   window.__tattiesFijn={ LF, zet:o=>Object.assign(LF, o||{}), info:()=>{ const m=pickMeshes[0], uit={ aan:lfAan(), ms:+lfMs.toFixed(1), driehoeken:m && m.__fijn ? m.__fijn.geometry.index.count/3 : 0, tattoos:0, mis:0 }; for(const o of body.children) if(o.__fijn){ uit.tattoos++; uit.mis+=o.__fijn.geometry.__mis; } return uit; } };
   /* LICHAAM-FIJN-EINDE */
+  /* INKT-HUID-BEGIN (bron inkt_huid.js, apply_upgrade_inkt.py; upgrade fase 4, docs/upgrade/) ---- Inkt in de huid ----
+     Een tattoo kreeg geen licht (MeshBasicMaterial) en lag daardoor op de huid. Nu tekent hij met precies dezelfde huidberekening als het lichaam eronder
+     (licht, zachte schaduw, AO, porien, glans per zone): alleen de kleur onder die glans is anders. Waar de inkt dun is (alpha) schijnt de huid door.
+     Het opgeslagen beeld verandert nooit; alleen hoe het belicht wordt. De huidgegevens per stukje tattoo komen uit lichaam_fijn.js (lfDecal, lfInktBasis).
+     Soorten: 'inkt' (inkt-matte: de huid x de inktkleur, zwart wordt donker blauwgrijs), 'foto' (met huid: de foto als kleur), 'mul' (oude multiply).
+     Uit: window.__inktHuid=false (bij het maken van een tattoo); stukjes zonder huidgegevens tekenen zoals vroeger (aInkOk = 0). */
+  const INK={ aan:1, tint:[0.035,0.042,0.055], verz:0.15, mul:1, leeftijd:0, foto:1 };   // variant B 'diep zwart' (keuze eigenaar 2026-12-18, docs/upgrade/fase-4)
+  /* tint = volle zwarte inkt als vermenigvuldiger van de huid (lineair; blauwgrijs), verz = verzadiging eraf, mul = 1 multiply / 0 gewoon over de huid,
+     leeftijd = 0 vers .. 1 ouder dan tien jaar (zachter, lichter, iets uitgelopen; per tattoo te zetten via material.userData.leeftijd), foto = licht op 'met huid' */
+  const INK_SOORT={ foto:0, inkt:1, mul:2 }, _inkU=new THREE.Vector4(), _inkT=new THREE.Vector3();
+  function inktModusVan(D){ const b=D && D.kunst3d && D.kunst3d.blend; return b==='multiply' ? 'mul' : (typeof b==='string' && b.indexOf('inkt')===0) ? 'inkt' : 'foto'; }
+  function inktAan(){ return !!(INK.aan && window.__inktHuid!==false && currentGender==='mh' && skinMat && skinMat.onBeforeCompile); }
+  function inktShader(sh, mat){
+    skinMat.onBeforeCompile(sh);   // dezelfde huid
+    sh.uniforms.uInk={ get value(){ const l=mat.userData.leeftijd; return _inkU.set(INK_SOORT[mat.userData.inkt]||0, INK.verz, INK.mul, l==null ? INK.leeftijd : l); } };
+    sh.uniforms.uInkT={ get value(){ return _inkT.fromArray(INK.tint); } };
+    sh.uniforms.uInkF={ get value(){ return INK.foto; } };
+    sh.vertexShader=sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 aHuv;\nattribute float aInkOk;\nvarying vec2 vInk;\nvarying float vInkOk;')
+      .replace('#include <uv_vertex>', 'vUv=aHuv; vInk=(uvTransform*vec3(uv,1.0)).xy; vInkOk=aInkOk;');
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uInk;\nuniform vec3 uInkT;\nuniform float uInkF;\nvarying vec2 vInk;\nvarying float vInkOk;\nvec4 inkOud=vec4(0.0);')
+      .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;'))   // normaal komt van de huid en wijst altijd naar buiten: niet omdraaien (dubbelzijdig gaf zwarte randjes)
+      .replace('#include <map_fragment>', '')
+      .replace('#include <alphamap_fragment>', `{ vec4 tx=mapTexelToLinear(texture2D(map, vInk)); inkOud=tx;
+  if(uInk.w>0.0){ vec4 tb=mapTexelToLinear(texture2D(map, vInk, 1.0+2.5*uInk.w)); tx=mix(tx, tb, 0.7*uInk.w); }   // leeftijd: uitgelopen
+  vec3 c=tx.rgb, huid=diffuseColor.rgb, k; float a=tx.a;
+  if(uInk.x>1.5){ k=huid*c; a=step(0.5, a); }   // oude multiply
+  else if(uInk.x>0.5){ float l=dot(c, vec3(0.2126,0.7152,0.0722)); c=mix(c, vec3(l), uInk.y);
+    k=mix(c*uIjk, huid*mix(uInkT, vec3(1.0), c), uInk.z); }   // inkt in de huid: huid x inktkleur; zwart = donker blauwgrijs
+  else k=c*uIjk;   // met huid: de foto is de kleur
+  k=mix(k, huid, 0.35*uInk.w); a*=1.0-0.25*uInk.w;   // leeftijd: lichter en zachter
+  diffuseColor.rgb=k; diffuseColor.a*=a; }
+#ifdef USE_ALPHAMAP
+  diffuseColor.a*=texture2D(alphaMap, vInk).g;
+#endif`)
+      .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+if(vInkOk<0.5) gl_FragColor=linearToOutputTexel(vec4(inkOud.rgb, gl_FragColor.a));   // zonder huidgegevens: zoals vroeger, zonder licht
+else if(uInk.x<0.5 && uInkF<1.0) gl_FragColor.rgb=mix(linearToOutputTexel(vec4(inkOud.rgb,1.0)).rgb, gl_FragColor.rgb, uInkF);`);
+  }
+  function inktMateriaal(tex, soort, AT, extra){
+    const mat=new THREE.MeshStandardMaterial({ map:tex, roughness:0.78, metalness:0, transparent:true, alphaTest:AT, side:THREE.DoubleSide, depthTest:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-6, ...(extra||{}) });
+    Object.defineProperty(mat, 'color', { configurable:true, get:()=>skinMat.color, set:()=>{} });   // de huidkleur van nu
+    Object.defineProperty(mat, 'envMapIntensity', { configurable:true, get:()=>skinMat.envMapIntensity, set:()=>{} });
+    mat.userData.inkt=soort;
+    mat.onBeforeCompile=sh=>inktShader(sh, mat);
+    mat.customProgramCacheKey=()=>skinMat.customProgramCacheKey()+':inkt2';
+    return mat;
+  }
+  window.__tattiesInkt={ INK, zet:o=>Object.assign(INK, o||{}), herbouw:()=>{ for(const m of markers) rebuildMarker(m); return markers.length; }, leeftijd:(n)=>{ for(const o of body.children) if(o.material && o.material.userData.inkt) o.material.userData.leeftijd=n; } };
+  /* INKT-HUID-EINDE */
   /* WENKBRAUW-3D-BEGIN (apply_wenkbrauw.py): MakeHuman-wenkbrauwen (Mindfront, CC0), echte haartjes; kind van modelRoot */
   var wbObj=null, wbPak=null;
   const WB={ dik:0.00006, donker:0.55, ruw:0.85 };   // dik = m extra langs de normaal, donker = haarkleur x donker
@@ -29669,6 +29736,9 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
       g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
       if(nor) g.setAttribute('normal',new THREE.Float32BufferAttribute(N,3));
       if(uv) g.setAttribute('uv',new THREE.Float32BufferAttribute(U,2));
+      for(const k in geo.attributes){ if(k==='position'||k==='normal'||k==='uv') continue;   // huidgegevens van de inkt (fase 4)
+        const A=geo.attributes[k], n=A.itemSize, D=[]; for(const i of lijst) for(let j=0;j<3;j++) for(let c=0;c<n;c++) D.push(A.array[(i+j)*n+c]);
+        g.setAttribute(k, new THREE.Float32BufferAttribute(D, n)); }
       return g;
     };
     m.__ledeHeel=geo;
@@ -29980,7 +30050,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
   function welkomZet(W, P, t){
     const mesh=pickMeshes[0], p=W.plek[P.id], tx=W.tex[P.id], _t0=performance.now();
     W.gedaan.add(P.id); W.laatst=t;
-    let vol=null; try{ vol=makeImage(p.point, p.normal, P.rot, P.size, tx.vol, mesh, false); }catch(e){ console.error('welkom', e); }
+    let vol=null; try{ vol=makeImage(p.point, p.normal, P.rot, P.size, tx.vol, mesh, false, null, null, 'inkt'); }catch(e){ console.error('welkom', e); }
     if(!vol) return;
     let lijn=null;
     if(tx.lijn){ lijn=new THREE.Mesh(vol.geometry, vol.material.clone()); lijn.material.map=tx.lijn; body.add(lijn); lijn.renderOrder=0.1; }
@@ -30099,7 +30169,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
     const mesh=pickMeshes[0], P=r.T.data.p, ub=uitBind(mesh, P.bind);
     if(!ub) return;
     const size=Math.max(0.02, Math.min(0.7, +P.size||0.09));
-    let obj=null; try{ obj=makeImage(ub.point, ub.normal, ub.rot, size, r.tex, mesh, !!r.T.data.mul, null, P.proj||null); }catch(e){ console.error('vriend', e); }
+    let obj=null; try{ obj=makeImage(ub.point, ub.normal, ub.rot, size, r.tex, mesh, !!r.T.data.mul, null, P.proj||null, r.T.data.blend ? inktModusVan({ kunst3d:{ blend:r.T.data.blend } }) : 'inkt'); }catch(e){ console.error('vriend', e); }
     if(!obj) return;
     obj.renderOrder=(+r.T.data.stapel||0) + (r.T.data.deel ? 0.01 : 0);
     zetDecalOpacity(obj, (isFinite(+r.T.data.opacity) ? Math.max(0.2, Math.min(1, +r.T.data.opacity)) : 1)*(r.T.data.wens ? 0.5 : 1));   // een wens gedimd, zoals je eigen wishlist
@@ -30770,7 +30840,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
     stencilFail:THREE.KeepStencilOp, stencilZFail:THREE.KeepStencilOp, stencilZPass:THREE.KeepStencilOp } : { stencilWrite:false, stencilFunc:THREE.AlwaysStencilFunc, stencilRef:0 }); return m; }
   function decalStencil(){ return window.__stofStencil===false ? {} : { stencilWrite:true, stencilRef:1, stencilFunc:THREE.NotEqualStencilFunc,
     stencilFail:THREE.KeepStencilOp, stencilZFail:THREE.KeepStencilOp, stencilZPass:THREE.KeepStencilOp }; }
-  function makeImage(point, normal, rotDeg, sizeM, tex, mesh, mul, geoVooraf, proj){
+  function makeImage(point, normal, rotDeg, sizeM, tex, mesh, mul, geoVooraf, proj, inkt){   // inkt: 'inkt'|'foto'|'mul' = huidmateriaal (fase 4); leeg = zonder licht (selectiering)
     const aspect=(tex&&tex.image&&tex.image.width) ? (tex.image.height/tex.image.width) : 1;
     // Multiply-blend: lichte huid in de foto verdwijnt (×onderlaag = ongewijzigd), donkere inkt
     // zakt in de model-huid. Zo hoeft de huid niet pixel-perfect uitgesneden te worden.
@@ -30809,7 +30879,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
           filterDecalDoorzicht(geo, normal);   // doorgetrokken (andere kant) driehoeken weghalen
         }
         if(geo.attributes.position && geo.attributes.position.count>0){
-          const mat=new THREE.MeshBasicMaterial({map:tex, toneMapped:false, transparent:true, alphaTest:AT, side:THREE.DoubleSide,
+          const mat=(inkt && inktAan()) ? inktMateriaal(tex, mul ? 'mul' : inkt, decalAlphaBasis(false), decalStencil()) : new THREE.MeshBasicMaterial({map:tex, toneMapped:false, transparent:true, alphaTest:AT, side:THREE.DoubleSide,
             blending:BL, depthTest:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-6, ...decalStencil()});
           const dm=new THREE.Mesh(geo,mat); dm.userData.huidDecal=true; body.add(dm); return dm;
         }
@@ -31099,7 +31169,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
     const d=plaatsData, hp=(d.herplaats || d.proef) && (d.herplaats || d.proef).positie3d;   // proefplek: ook maat en draaiing houden
     const rot=(over && over.rot!=null) ? over.rot : ((hp && +hp.rot) || 0), size=(over && over.size) || (hp && +hp.size) || 0.09;   // opnieuw plaatsen: maat en draaiing houden
     const proj=(over && over.proj) || null;   // projectie vanuit de kijkhoek (delen, 2026-10-03)
-    const obj=makeImage(s.point,s.normal,rot,size,d.tex,s.mesh,false,null,proj);
+    const obj=makeImage(s.point,s.normal,rot,size,d.tex,s.mesh,false,null,proj,inktModusVan({ kunst3d:d.kunst3d }));
     if(!obj){ toast(tr('ui.plaatsen_mislukt')); return; }
     const nz=nearestZone(s.point);
     if(d.proef){   // proefplek (apply_proefplek.py): tijdelijke decal op B, niets opgeslagen; het venster met de kaart opent
@@ -31348,7 +31418,7 @@ void hdDirect(const in IncidentLight L, const in GeometricContext G, const in Ph
     if(m.obj){ body.remove(m.obj);
       if(m.obj.geometry)m.obj.geometry.dispose();
       if(m.obj.material&&m.obj.material.dispose)m.obj.material.dispose(); }
-    m.obj=makeImage(m.point,m.normal,m.rot||0,m.size||0.09,m.tex,m.mesh||pickMeshes[0],recMul(deelVan(m)),null,m.proj||null);
+    m.obj=makeImage(m.point,m.normal,m.rot||0,m.size||0.09,m.tex,m.mesh||pickMeshes[0],recMul(deelVan(m)),null,m.proj||null,inktModusVan(deelVan(m)));
     if(m.obj){ m.obj.renderOrder=decalOrde(m); if(m._naadTex) m.obj.material.alphaMap=m._naadTex; }   // stapelvolgorde bij overlap (bewerkt deel erboven, 5r; latere delen boven) + naad-masker houden tot het opnieuw berekend is
     naadPlan(m.id);
     zetDecalOpacity(m.obj, markerOpacity(m));   // doorkijk blijft tijdens slepen/schalen/draaien (5r)
@@ -35529,7 +35599,7 @@ function maakTatnetGL(json, canvas) {
       const pp=pendingPlace; cutModal.classList.remove("on"); cutHistoryOpruimen(); pendingPlace=null;
       const rot=0, size=0.09;
       imgTexture=texBegrensTex(imgTexture);   // review R4 ME-1
-      const obj=makeImage(pp.point, pp.normal, rot, size, imgTexture, pp.mesh);
+      const obj=makeImage(pp.point, pp.normal, rot, size, imgTexture, pp.mesh, false, null, null, 'inkt');
       if(!obj){ toast(tr('ui.plaatsen_mislukt')); if(imgTexture&&imgTexture.dispose){imgTexture.dispose();} imgTexture=null; return; }   // textuur niet laten lekken bij faal
       zetDecalOpacity(obj, 1);
       const nz=nearestZone(pp.point);
@@ -35966,7 +36036,7 @@ function maakTatnetGL(json, canvas) {
     let gC=null; try{ gC=await geoUitCache(gSl, gFp); }catch(e){ gC=null; }   // opstarttijd ronde 3: geometrie uit de cache
     if(token!==undefined && token!==loadToken){ if(gC) gC.dispose(); return false; }
     const _tt1=performance.now();
-    const obj=makeImage(point,normal,rot,P.size||0.09,tex,mesh,recMul(D),gC,P.proj||null);
+    const obj=makeImage(point,normal,rot,P.size||0.09,tex,mesh,recMul(D),gC,P.proj||null,inktModusVan(D));
     ttTijd.geo+=performance.now()-_tt1; ttTijd.n++;
     if(!gC) geoNaarCache(gSl, gFp, obj);
     if(!obj) return false;
