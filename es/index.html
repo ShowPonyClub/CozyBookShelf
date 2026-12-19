@@ -181,9 +181,6 @@
   }
   @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto}}
 </style>
-<link rel="preload" as="script" href="/3d/assets/three-bundle.js" media="(min-width:861px) and (prefers-reduced-motion:no-preference)">
-<link rel="preload" as="fetch" href="/3d/assets/body-man.glb" crossorigin media="(min-width:861px) and (prefers-reduced-motion:no-preference)">
-<link rel="preload" as="fetch" href="/3d/assets/body-vrouw.glb" crossorigin media="(min-width:861px) and (prefers-reduced-motion:no-preference)">
 <style id="hero-telefoon-css">
   /* R2-21: op een telefoon een echt scherm uit de app onder de badge (de 3D-hero staat daar uit) */
   .hero-telefoon{display:none}
@@ -194,8 +191,13 @@
 </style>
 <style id="hero3d-css">
   .hero{min-height:640px}
-  #hero3d{position:absolute;inset:0;z-index:0;pointer-events:none}
+  #hero3d{position:absolute;inset:0;z-index:0;pointer-events:none;--hf-d:clamp(290px,28vw,520px);--hf-h:520px}
   .hero>.wrap{position:relative;z-index:2}
+  /* filmpjes uit de app (apply_landing_hero_film.py): de achtergrond van het filmpje = de papierwas van de hero */
+  #hero3d .hero-film{position:absolute;top:96px;height:var(--hf-h);width:calc(var(--hf-h)*496/800);opacity:0;transition:opacity .7s ease;object-fit:contain}
+  #hero3d .hero-film.links{left:calc(50% - var(--hf-d) - var(--hf-h)*248/800)}
+  #hero3d .hero-film.rechts{left:calc(50% + var(--hf-d) - var(--hf-h)*248/800)}
+  #hero3d .hero-film.aan{opacity:1}
   @media(max-width:860px){#hero3d{display:none} .hero{min-height:0}}
   @media(prefers-reduced-motion:reduce){#hero3d{display:none}}
 </style>
@@ -232,7 +234,7 @@
 <nav class="site-taal" aria-label="Idioma / Language"><a href="/" hreflang="en" lang="en" data-site-taal="en">EN</a> | <a href="/es/" hreflang="es" lang="es" data-site-taal="es" aria-current="true">ES</a></nav>
 <main>
   <section class="hero">
-    <div id="hero3d"></div>
+    <div id="hero3d" aria-hidden="true"><video class="hero-film links" data-naam="man" muted loop playsinline preload="none" disablepictureinpicture tabindex="-1"></video><video class="hero-film rechts" data-naam="vrouw" muted loop playsinline preload="none" disablepictureinpicture tabindex="-1"></video></div>
 
     <div class="wrap">
       <span class="eyebrow">Ya en el App Store</span>
@@ -362,107 +364,7 @@
   </div>
 </footer>
 
-<script>window.__CFG={"man":"/3d/assets/body-man.glb","vrouw":"/3d/assets/body-vrouw.glb","hart":"/3d/assets/hart.png","tat":"/3d/assets/tat-"};</script>
-<script>/* 3D-bibliotheek (648 KB) alleen laden waar de hero getoond wordt (apply_landing_seo.py) */(function(){var mq=window.matchMedia&&matchMedia('(min-width:861px) and (prefers-reduced-motion:no-preference)');function laad(){if(window.__heroBundel)return;window.__heroBundel=1;var t=document.createElement('script');t.src='/3d/assets/three-bundle.js';t.onload=function(){if(window.__heroStart)window.__heroStart();};document.body.appendChild(t);}if(mq&&mq.matches)laad();else if(mq&&mq.addEventListener)mq.addEventListener('change',function(e){if(e.matches)laad();});})();</script>
-<script>
-/* 3D-hero (2026-10-04, apply_landing_hero.py in Tatties): de twee lichamen komen uit de app (LichaamMotor), met de onderbroek
-   en de tattoos als wikkel-decal (zelfde geometrie als in de app, gebakken door tools/landing/bake_hero.js). De tattoos zijn
-   inktlagen (wit = huid, grijs = arcering) en worden belicht als de huid, zodat ze erin opgaan. Ze vloeien een voor een in. */
-window.__heroStart=function(){
-  var host=document.getElementById('hero3d'); if(!host||!window.THREE||window.__hero3d) return;
-  var CFG=window.__CFG;
-  var renderer,scene,camera,skin,loader,texLoader,groups=[],running=false,inited=false,onscreen=false,faded=false;
-  var scrolling=false,scrollT,lastT=0,klaarT=0;
-  var fades=[];
-  var INKT_OP=0.94;
-  function tex(url,herhaal){var t=texLoader.load(url);t.encoding=THREE.sRGBEncoding;t.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
-    if(herhaal){t.wrapS=t.wrapT=THREE.RepeatWrapping;} return t;}
-  function inktMat(k){return new THREE.MeshStandardMaterial({map:tex(CFG.tat+k+'.webp'),transparent:true,opacity:0,roughness:0.78,metalness:0,
-    depthWrite:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4});}
-  /* Nieuw ontwerp uitproberen: alleen het ontwerp, iets doorzichtig (geen rode stippellijn: eigenaar 2026-10-04) */
-  function wensTex(k){ var c=document.createElement('canvas'), t=new THREE.CanvasTexture(c); t.encoding=THREE.sRGBEncoding;
-    var im=new Image(); im.onload=function(){ var W=im.width,H=im.height; c.width=W; c.height=H; var x=c.getContext('2d');
-      x.globalAlpha=0.7; x.drawImage(im,0,0); x.globalAlpha=1;
-      t.needsUpdate=true; }; im.src=CFG.tat+k+'.webp'; return t; }
-  function xOffset(){var half=camera.position.z*Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*camera.aspect;return Math.min(Math.max(half*0.6,0.75),1.9);}
-  function onGltf(side){return function(gltf){
-    var G=new THREE.Group(), root=gltf.scene||gltf.scenes[0], tats=[], wens=[];
-    root.traverse(function(o){ if(!o.isMesh) return; var n=o.name||(o.parent&&o.parent.name)||'';
-      if(n==='lichaam'){ o.material=skin; }
-      else if(n==='stof'||n==='band'||n==='top'){ var kl=(o.userData&&o.userData.kleur)||(n==='band'?'#9aa0ad':'#ffffff');
-        o.material=new THREE.MeshStandardMaterial({color:new THREE.Color(kl).convertSRGBToLinear(),roughness:n==='band'?0.5:n==='top'?0.95:0.7,metalness:0,side:THREE.DoubleSide,
-          polygonOffset:true,polygonOffsetFactor:n==='band'?-9:-8,polygonOffsetUnits:n==='band'?-9:-8});
-        if(n==='stof'&&o.geometry.attributes.uv&&side<0) o.material.map=tex(CFG.hart,true);
-        o.renderOrder=n==='band'?2:1; }
-      else if(n.indexOf('tat-')===0){ o.material=inktMat(n.slice(4)); o.renderOrder=0.5; tats.push(o); }
-      else if(n.indexOf('wens-')===0){ var m=n.match(/^wens-(\d+)-(.+)$/); if(!m) return; wens.push({i:+m[1], k:m[2], o:o});
-        o.material=new THREE.MeshStandardMaterial({map:wensTex(m[2]),transparent:true,opacity:0,roughness:0.78,metalness:0,depthWrite:false,
-          polygonOffset:true,polygonOffsetFactor:-5,polygonOffsetUnits:-5}); o.renderOrder=0.6; o.visible=false;
-        var echt=new THREE.Mesh(o.geometry,inktMat(m[2])); echt.renderOrder=0.55; echt.visible=false; o.parent.add(echt); o.userData.echt=echt; } });
-    wens.sort(function(a,b){return a.i-b.i;});
-    var b=new THREE.Box3().setFromObject(root),c=new THREE.Vector3(); b.getCenter(c);
-    root.position.x-=c.x; root.position.z-=c.z; root.position.y-=b.min.y;
-    G.add(root); scene.add(G);
-    G.userData.side=side; G.userData.tats=tats; G.userData.wens=wens; G.position.x=side*xOffset(); groups.push(G);
-    if(groups.length===2) planFades();
-  };}
-  /* Een voor een, om en om per lichaam, zoals de tattoos in de app invloeien (smoothstep). */
-  function planFades(){ var t0=performance.now()+900, i=0, a=groups[0].userData.tats, b=groups[1].userData.tats, n=Math.max(a.length,b.length);
-    for(var j=0;j<n;j++){ [a[j],b[j]].forEach(function(m){ if(m) fades.push({m:m.material,start:t0+(i++)*550}); }); }
-    wensT0=t0+i*550+900; }
-  /* Daarna, per lichaam (de tweede 1,6 s later): het nieuwe ontwerp op een paar plekken, een ander ontwerp, dan gezet; herhaalt. */
-  var wensT0=0, STAP=2300, IN=450, UIT=450, ZET=700, BLIJF=5200;
-  function gl(u){u=u<0?0:u>1?1:u;return u*u*(3-2*u);}
-  function wensStap(G,now){ var W=G.userData.wens; if(!W.length||!wensT0) return;
-    var n=W.length, cyc=(n-1)*STAP+IN+1300+ZET+BLIJF+UIT, t=now-wensT0-(G.userData.side>0?1600:0); if(t<0) return; t=t%cyc;
-    for(var j=0;j<n;j++){ var w=W[j], o=w.o, e=o.userData.echt, s=j*STAP, a=0, b=0;
-      if(j<n-1){ var u=t-s; if(u>0&&u<STAP) a=Math.min(gl(u/IN), 1-gl((u-(STAP-UIT))/UIT)); }
-      else { var u2=t-s, z=IN+1300; if(u2>0){ a=u2<z?gl(u2/IN):1-gl((u2-z)/ZET); b=u2<z?0:gl((u2-z)/ZET); if(u2>z+ZET+BLIJF) b=1-gl((u2-z-ZET-BLIJF)/UIT); } }
-      o.material.opacity=a; o.visible=a>0.002; e.material.opacity=INKT_OP*b; e.visible=b>0.002; } }
-  function resize(){var W=host.clientWidth,H=host.clientHeight||640;camera.aspect=W/H;camera.updateProjectionMatrix();renderer.setSize(W,H);
-    for(var i=0;i<groups.length;i++)groups[i].position.x=groups[i].userData.side*xOffset();}
-  function init(){
-    if(inited) return; inited=true;
-    var W=host.clientWidth,H=host.clientHeight||640;
-    renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,powerPreference:'low-power'});
-    renderer.setPixelRatio(Math.min(devicePixelRatio,1.5)); renderer.setSize(W,H);
-    renderer.outputEncoding=THREE.sRGBEncoding;
-    var cv=renderer.domElement; cv.style.opacity='0'; cv.style.transition='opacity .7s ease'; host.appendChild(cv);
-    scene=new THREE.Scene(); camera=new THREE.PerspectiveCamera(32,W/H,0.1,100); camera.position.set(0,0.92,5.0); camera.lookAt(0,0.92,0);
-    var hemi=new THREE.HemisphereLight(0xfff4e6,0x9a7b5e,1.0); scene.add(hemi);
-    var dl=new THREE.DirectionalLight(0xffffff,0.75); dl.position.set(1.5,3,2.5); scene.add(dl);
-    var mq=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)');
-    function licht(){var d=!!(mq&&mq.matches);hemi.intensity=d?0.55:0.8;dl.intensity=d?0.45:0.6;}
-    licht(); if(mq&&mq.addEventListener)mq.addEventListener('change',licht);
-    skin=new THREE.MeshStandardMaterial({color:0xe2b48f,roughness:0.78,metalness:0.0});
-    loader=new THREE.GLTFLoader(); texLoader=new THREE.TextureLoader();
-    var draco=new THREE.DRACOLoader(); draco.setDecoderPath('/3d/assets/draco/'); loader.setDRACOLoader(draco);
-    loader.load(CFG.man,onGltf(-1),undefined,function(e){console.error(e);});
-    loader.load(CFG.vrouw,onGltf(1),undefined,function(e){console.error(e);});
-    addEventListener('resize',resize);
-  }
-  function loop(){ if(!running) return; requestAnimationFrame(loop);
-    var now=performance.now();
-    if(scrolling || now-lastT<33) return;
-    var dt=Math.min(now-lastT,50); lastT=now;
-    for(var i=0;i<groups.length;i++)groups[i].rotation.y+=0.007*(dt/16.67)*(groups[i].userData.side<0?1:-1);
-    for(var g=0;g<groups.length;g++) wensStap(groups[g],now);
-    for(var j=0;j<fades.length;j++){ var f=fades[j]; if(f.done) continue; var t=(now-f.start)/900; if(t<0)t=0; if(t>=1){t=1;f.done=true;} f.m.opacity=INKT_OP*t*t*(3-2*t); }
-    renderer.render(scene,camera);
-    if(!faded && groups.length===2){ faded=true; renderer.domElement.style.opacity='1'; } }
-  function start(){ init(); if(running) return; running=true; loop(); }
-  function stop(){ running=false; }
-  window.__hero3d={ groups:function(){return groups;}, hoek:function(a){for(var i=0;i<groups.length;i++)groups[i].rotation.y=a*(groups[i].userData.side<0?1:-1);
-    fades.forEach(function(f){f.done=true;f.m.opacity=INKT_OP;}); renderer.render(scene,camera); return groups.length;},
-    wens:function(ms){ wensT0=performance.now()-ms; for(var g=0;g<groups.length;g++) wensStap(groups[g],performance.now()); renderer.render(scene,camera); },
-    cam:function(p,t){camera.position.fromArray(p);camera.lookAt(t[0],t[1],t[2]);renderer.render(scene,camera);} };
-  var iob=new IntersectionObserver(function(es){ onscreen=es[0].isIntersecting; if(onscreen) start(); else stop(); },{threshold:0.02});
-  iob.observe(host);
-  addEventListener('scroll',function(){ scrolling=true; clearTimeout(scrollT); scrollT=setTimeout(function(){ scrolling=false; },160); },{passive:true});
-  document.addEventListener('visibilitychange',function(){ if(document.hidden) stop(); else if(onscreen) start(); });
-};
-if(window.THREE) window.__heroStart();
-</script>
+<script>/* Hero-filmpjes (apply_landing_hero_film.py): bron en poster pas zetten als de hero getoond wordt; thema = licht of donker filmpje */(function(){var mq=window.matchMedia&&matchMedia('(min-width:861px) and (prefers-reduced-motion:no-preference)'),dk=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)'),P='/3d/assets/',V=[].slice.call(document.querySelectorAll('#hero3d .hero-film'));if(!mq||!V.length)return;V.forEach(function(v){v.addEventListener('playing',function(){v.classList.add('aan');});});function zet(){var t=dk&&dk.matches?'donker':'licht';V.forEach(function(v){var s=P+'hero-'+v.getAttribute('data-naam')+'-'+t+'.mp4';if(v.getAttribute('data-bron')===s)return;v.setAttribute('data-bron',s);v.poster=P+'hero-'+v.getAttribute('data-naam')+'-'+t+'.jpg';v.src=s;v.load();var q=v.play();if(q&&q.catch)q.catch(function(){});});}function aan(){if(mq.matches)zet();}aan();if(mq.addEventListener)mq.addEventListener('change',aan);if(dk&&dk.addEventListener)dk.addEventListener('change',aan);})();</script>
 <script>/* Android-wachtlijst (apply_landing_android.py): insert in public.android_wachtlijst, geen lezen */
 (function(){
   var f=document.getElementById('android-form'); if(!f) return;
