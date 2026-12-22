@@ -13339,7 +13339,7 @@ var BUZZ = { verfijn:1, lengte:0.0022, los:0.0003, lagen:[1, 2, 3], tegel:0.034,
       (korte haren vangen minder licht dan een glad vlak; blond werd daar olijfgroen van), vol = aandeel haren op de kruin */
 /* haarlijn van de buzz cut: hoek opzij van het gezicht (graden) -> afstand onder de kruin: inham, slaappunt, bakkebaard, achter het oor, nek */
 var BUZZ_LIJN = [[0,0.049],[18,0.049],[32,0.043],[44,0.048],[56,0.070],[66,0.082],[73,0.098],[78,0.132],[83,0.130],[89,0.114],[102,0.114],[110,0.142],[122,0.162],[140,0.186],[180,0.196]];
-var AFRO = { dik:0.060, band:0.035, verfijn:2, glad:30, nek:[0.10, 0.20, 0.35], voor:0.40, laag:[0.03, 0.16, 0.70], op:0.12,
+var AFRO = { zoom:0.55, lager:0.017, dik:0.060, band:0.035, verfijn:2, glad:30, nek:[0.10, 0.20, 0.35], voor:0.40, laag:[0.03, 0.16, 0.70], op:0.12,
              krul:0.006, krulSchaal:45,
              korrel:260, korrelSterk:0.45, relief:0.0035, ruwheid:0.95 };
 
@@ -13460,12 +13460,12 @@ function buzzVeld(pos, nor, zones, K){   /* ruim om de haarlijn heen: de echte r
     if(zones[i] !== 0){ f[i] = -1; continue; }
     var x = pos[i*3] - K.x, z = pos[i*3+2] - K.z, rl = Math.sqrt(x*x + z*z), h = (K.top - pos[i*3+1])/K.s;
     if(h > 0.06 && (rl < 0.042*K.s || (nor[i*3]*x + nor[i*3+2]*z)/(rl || 1) < -0.2)){ f[i] = -1; continue; }
-    f[i] = Math.min(buzzLijn(Math.atan2(x, z)*180/Math.PI, zak) + 0.012 - h, buzzOor(x/K.s, h - zak, K)*2.5 + 0.004) * K.s;
+    f[i] = Math.min(buzzLijn(Math.atan2(x, z)*180/Math.PI, zak) + 0.012 + (K.lager || 0) - h, buzzOor(x/K.s, h - zak, K)*2.5 + 0.004) * K.s;
   }
   return f;
 }
 /* per schilpunt: plek in stralen rond de kruin (xy, m), afstand tot de kruinas (z), dichtheid (w) en lengte 0..1 */
-function buzzPunten(bp, n, K, uitK, uitL){
+function buzzPunten(bp, n, K, uitK, uitL, lager){
   var cy = K.top - 0.095*K.s, hel = 0.50, ay = Math.cos(hel), az = -Math.sin(hel);
   for(var i=0;i<n;i++){
     var x = bp[i*3] - K.x, y = bp[i*3+1] - cy, z = bp[i*3+2] - K.z, d = Math.sqrt(x*x + y*y + z*z) || 1;
@@ -13474,7 +13474,7 @@ function buzzPunten(bp, n, K, uitK, uitL){
     uitK[i*4] = x*q; uitK[i*4+1] = vz*q; uitK[i*4+2] = rho;
     var h = (K.top - bp[i*3+1])/K.s, hoek = Math.atan2(x, z)*180/Math.PI, ah = Math.abs(hoek);
     var onreg = (ruis3(bp[i*3]*170 + 9, bp[i*3+1]*170, bp[i*3+2]*170) - 0.5)*0.005;   /* geen kaarsrechte lijn */
-    var rand = buzzLijn(hoek, K.oorZak) + onreg - h, nek = glad01(95, 150, ah);
+    var rand = buzzLijn(hoek, K.oorZak) + onreg - h + (lager || 0)*(1 - glad01(50, 80, ah)), nek = glad01(95, 150, ah);
     var dv = glad01(-0.004, 0.020 + 0.026*nek, rand), dOor = glad01(0.0, 0.010, buzzOor(x/K.s, h - K.oorZak, K)*2.5 - 0.001);
     uitK[i*4+3] = dv*dOor*BUZZ.vol;
     uitL[i] = (0.35 + 0.65*glad01(0, 0.020 + 0.035*Math.max(nek, glad01(50, 75, ah)), rand)) * (0.4 + 0.6*dOor);   /* korter naar de rand, zoals bij de kapper */
@@ -13537,6 +13537,7 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
   opties = opties || {};
   var geo = mesh.geometry, afro = stijl === 'afro', C = afro ? AFRO : BUZZ;
   var K = meetHoofd(geo.attributes.position.array, zones);
+  K.lager = opties.lager || 0;
   var fV = (afro ? haarlijnVeld : buzzVeld)(geo.attributes.position.array, geo.attributes.normal.array, zones, K, true);
   var S = huidSchil(geo, fV, C.verfijn), n = S.n;
   S.til = afro ? 0.0004 : 0;   /* afro 0,4 mm los van de huid: geen puntjes langs de haarlijn */
@@ -13560,6 +13561,12 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
   function zetKleur(naam){ mat.color.set(kleurHex(naam)).convertSRGBToLinear(); if(!afro) mat.color.multiplyScalar(C.kleur[0] + (C.kleur[1] - C.kleur[0])*glad01(0.05, 0.35, mat.color.r*0.3 + mat.color.g*0.6 + mat.color.b*0.1)); }
   zetKleur(opties.kleur);
 
+  /* onder de rand van de afro (2026-12-22): de stoppels van de buzz cut met hun eigen haarlijn en slapen. De afro hield op als een muts, met een rechte rand
+     over het voorhoofd en kale slapen. */
+  var zoom = afro && window.__haarlijnZacht !== false ? maakSchilKapsel(mesh, zones, 'buzz', { uitgesteld:true, lager:C.lager }) : null;
+  function zoomKleur(naam){ zoom.zet({ kleur:naam }); zoom.groep.material.color.multiplyScalar(C.zoom); }
+  if(zoom){ zoom.groep.name = 'afro-zoom'; obj.add(zoom.groep); zoomKleur(opties.kleur); }
+
   /* buren voor het gladstrijken (alleen de afro) */
   var burenStart = null, buren = null;
   if(afro){
@@ -13577,7 +13584,7 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
     var i;
     if(!afro){
       hp.set(bp);
-      if(!geplaatst){ geplaatst = true; buzzPunten(bp, n, K, g.attributes.aKruin.array, g.attributes.aLengte.array); }   /* een keer: het patroon blijft vast op de huid */
+      if(!geplaatst){ geplaatst = true; buzzPunten(bp, n, K, g.attributes.aKruin.array, g.attributes.aLengte.array, opties.lager); }   /* een keer: het patroon blijft vast op de huid */
       return;
     }
     /* afro: radiaal vanuit het midden van de schedel; dun aan de haarlijn, dunner in de nek en aan het voorhoofd */
@@ -13629,22 +13636,22 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
     try{
       yield;
       var t0 = performance.now();
-      bereken(); teken(true);
+      bereken(); teken(true); if(zoom) zoom.herbouw();
       meting.ms = performance.now() - t0;
       return v0 === versie;
     } finally { if(v0 === versie) bouwt = false; }
   }
   function herbouw(){ var it = herbouwStappen(), r; do { r = it.next(); } while(!r.done); return r.value; }
-  function stijf(normalen){ versie++; bouwt = false; bereken(); teken(normalen !== false || afro); }
+  function stijf(normalen){ versie++; bouwt = false; bereken(); teken(normalen !== false || afro); if(zoom) zoom.stijf(normalen); }
   if(!opties.uitgesteld) herbouw();
   return {
     groep: obj, stijl: stijl,
     herbouw: herbouw, herbouwStappen: herbouwStappen, stijf: stijf,
     verouderd: function(){ return false; }, bouwt: function(){ return bouwt; },
     stap: function(){ return false; },   /* geen physics */
-    zet: function(o){ if(o && o.kleur) zetKleur(o.kleur); },
-    kwaliteit: function(k){ if(!C.lagen) return; var a = C.lagen[k] || 1; if(a !== lagen.value){ lagen.value = a; g.instanceCount = a; } },   /* 0 laag, 1 middel, 2 hoog */
-    dispose: function(){ g.dispose(); mat.dispose(); },
+    zet: function(o){ if(o && o.kleur){ zetKleur(o.kleur); if(zoom) zoomKleur(o.kleur); } },
+    kwaliteit: function(k){ if(zoom) zoom.kwaliteit(Math.min(k, 1)); if(!C.lagen) return; var a = C.lagen[k] || 1; if(a !== lagen.value){ lagen.value = a; g.instanceCount = a; } },   /* 0 laag, 1 middel, 2 hoog */
+    dispose: function(){ g.dispose(); mat.dispose(); if(zoom) zoom.dispose(); },
     meting: meting, gids: function(){ return null; },
     info: function(){ return stijl + ': ' + n + ' vertices, ' + (S.index.length/3) + ' driehoeken x ' + lagen.value + '; ' + meting.ms.toFixed(0) + ' ms'; }
   };
@@ -14014,7 +14021,8 @@ var LICHT = { gekocht_loose:0.86, gekocht_ponytail:0.92, gekocht_bun:0.92, gekoc
 var ROND = { hoek:0.42, scherp:0.95, max:210000 };
 function pakRond(D){
   var P = D.P, U = D.U, Kq = D.K, Ix = D.I, n = Kq.length, nT = Ix.length/3, kaarten = [], i, j, k;
-  for(i=0; i<n; i++) (kaarten[Kq[i]] = kaarten[Kq[i]] || []).push(i);
+  var telt = new Uint8Array(n); for(i=0; i<Ix.length; i++) telt[Ix[i]] = 1;
+  for(i=0; i<n; i++) if(telt[i]) (kaarten[Kq[i]] = kaarten[Kq[i]] || []).push(i);
   var plan = [], vol = 0;
   kaarten.forEach(function(l, id){
     var rij = new Map(); l.forEach(function(i){ var v = U[i*2+1], q = rij.get(v); if(q) q.push(i); else rij.set(v, [i]); });
@@ -14047,7 +14055,10 @@ function pakRond(D){
     }
     for(i=0; i<rijen.length-1; i++) for(j=0; j<c-1; j++) I2.push(rijen[i][j], rijen[i+1][j], rijen[i][j+1], rijen[i][j+1], rijen[i+1][j], rijen[i+1][j+1]);
   });
-  return { breed:D.breed, P:Int16Array.from(P2), U:Uint16Array.from(U2), K:Uint16Array.from(K2), I:Uint32Array.from(I2) };
+  /* punten die bij geen enkele driehoek meer horen weg */
+  var nr = new Int32Array(K2.length).fill(-1), P3 = [], U3 = [], K3 = [];
+  for(i=0; i<I2.length; i++){ var q = I2[i]; if(nr[q] < 0){ nr[q] = K3.length; P3.push(P2[q*3], P2[q*3+1], P2[q*3+2]); U3.push(U2[q*2], U2[q*2+1]); K3.push(K2[q]); } I2[i] = nr[q]; }
+  return { breed:D.breed, P:Int16Array.from(P3), U:Uint16Array.from(U3), K:Uint16Array.from(K3), I:Uint32Array.from(I2) };
 }
 /* Lange krullen (k4, 2026-12-22): tussen de haarlijn en de eerste krullen lag een kale band (je zag de ondergrond als een pet). De krullen vlak achter de band nog een keer,
    langs de schedel naar voren gedraaid; hoe lager, hoe minder, zodat de lengte langs het gezicht blijft vallen. */
@@ -14058,14 +14069,33 @@ function pakKruin(D){
   var P2 = Array.from(P), U2 = Array.from(U), K2 = Array.from(Kq), I2 = Array.from(Ix), T = [];
   for(i=0; i<Ix.length; i+=3) (T[Kq[Ix[i]]] = T[Kq[Ix[i]]] || []).push(Ix[i], Ix[i+1], Ix[i+2]);
   l.forEach(function(q, id){
+    if(!T[id]) return;
     var w = q[0]; q.forEach(function(j){ if(P[j*3+1] > P[w*3+1]) w = j; });
     var y = P[w*3+1]/16000, z = P[w*3+2]/16000, x = P[w*3]/16000; if(q.length < 40 || y < -0.035 || z < KRUIN.van || z > KRUIN.tot || Math.abs(x) > 0.07) return;
     var st = KRUIN.stappen[id % KRUIN.stappen.length], nr = nK++, kaart = {};
     q.forEach(function(j){ var py = P[j*3+1]/16000 + PAS_H, pz = P[j*3+2]/16000, h = st*(1 - I_glad(0.03, 0.17, -P[j*3+1]/16000)), c = Math.cos(h), s = Math.sin(h);
       kaart[j] = K2.length; P2.push(P[j*3], Math.round((py*c - pz*s - PAS_H)*16000), Math.round((pz*c + py*s)*16000)); U2.push(U[j*2], U[j*2+1]); K2.push(nr); });
-    T[id].forEach(function(j){ I2.push(kaart[j]); });
+    /* onder 17 cm ligt de kopie precies op het origineel: daar alleen dubbel werk */
+    for(var t=0; t<T[id].length; t+=3){ var ta = T[id][t], tb = T[id][t+1], tc = T[id][t+2]; if(Math.max(P[ta*3+1], P[tb*3+1], P[tc*3+1]) > -0.17*16000) I2.push(kaart[ta], kaart[tb], kaart[tc]); }
   });
   return { breed:D.breed, P:Int16Array.from(P2), U:Uint16Array.from(U2), K:Uint16Array.from(K2), I:Uint32Array.from(I2) };
+}
+/* Lange krullen: van de ruim duizend lange krullen ligt een deel midden in de bos, met lagen ervoor en erachter. Die ziet niemand; hun driehoeken gaan naar rondere
+   krullen aan de buitenkant (pakRond). Per vak (richting x hoogte) telt hoeveel krullen verder naar buiten en naar binnen liggen. */
+var KERN = { buiten:14, binnen:8, deel:0.85, rijen:20 };
+function pakKern(D){
+  var P = D.P, Kq = D.K, Ix = D.I, n = Kq.length, vak = new Map(), l = [], i;
+  for(i=0; i<n; i++){
+    var x = P[i*3]/16000, y = P[i*3+1]/16000 + PAS_H, z = P[i*3+2]/16000, h = Math.max(0, y), rd = Math.sqrt(x*x + h*h + z*z);
+    var s = (Math.round(Math.atan2(x, z)*18/Math.PI) + 18)*1000 + (y > 0 ? Math.round(Math.atan2(y, Math.sqrt(x*x + z*z))*9/Math.PI) + 500 : Math.round(-y/0.03));
+    var q = vak.get(s); if(!q) vak.set(s, q = new Map()); var id = Kq[i], o = q.get(id); if(!o) q.set(id, o = { r:0, n:0, id:id }); o.r += rd; o.n++;
+    l[id] = (l[id] || 0) + 1;
+  }
+  var goed = new Map();
+  vak.forEach(function(q){ var a = Array.from(q.values()).sort(function(a, b){ return b.r/b.n - a.r/a.n; }); a.forEach(function(o, k){ if(k >= KERN.buiten && a.length - 1 - k >= KERN.binnen) goed.set(o.id, (goed.get(o.id) || 0) + o.n); }); });
+  var weg = new Set(); goed.forEach(function(g, id){ if(l[id] >= KERN.rijen*2 && g/l[id] > KERN.deel) weg.add(id); });
+  var I2 = []; for(i=0; i<Ix.length; i+=3) if(!weg.has(Kq[Ix[i]])) I2.push(Ix[i], Ix[i+1], Ix[i+2]);
+  return { breed:D.breed, P:P, U:D.U, K:Kq, I:Uint32Array.from(I2) };
 }
 /* Losse sprieten (2026-12-22): kaartjes met een paar haren die onder de haarlijn op nek, slaap en wang liggen. Op een telefoon worden dat zwarte krasjes op de huid.
    Weg als het kaartje bijna leeg is (dekking) en vooral onder het kapsel hangt; de pony van de vlechten ligt hoger en blijft. */
@@ -14083,7 +14113,7 @@ function pakSprieten(D, dek){
   for(i=0; i<Ix.length; i+=3) if(!weg[Kq[Ix[i]]]) I2.push(Ix[i], Ix[i+1], Ix[i+2]);
   return { breed:D.breed, P:P, U:U, K:Kq, I:Uint32Array.from(I2) };
 }
-function bouwPak(B, D, K, C, I, sdf, breedNu){
+function bouwPak(B, D, K, C, I, sdf, breedNu, zacht){
   var Pq = D.P, Uq = D.U, Ix = D.I, Kq = D.K, n = Pq.length/3, i, j;
   var P = new Float32Array(n*3), s = K.s, sx = breedNu*s;
   for(i=0; i<n; i++){ P[i*3] = K.x + Pq[i*3]/16000*sx; P[i*3+1] = K.top + Pq[i*3+1]/16000*s; P[i*3+2] = K.z + Pq[i*3+2]/16000*s; }
@@ -14130,7 +14160,33 @@ function bouwPak(B, D, K, C, I, sdf, breedNu){
     B.punt([P[i*3], P[i*3+1], P[i*3+2]], nv, t, [Uq[i*2]/65535, Uq[i*2+1]/65535, 0], 1);
     B.Sd.push(sv[0], sv[1], sv[2]);
   }
+  if(zacht) haarlijnWortels(B, basis, leden, K, zacht < 1 ? zacht : 0);
   for(i=0; i<Ix.length; i++) B.I.push(basis + Ix[i]);
+}
+/* Zachte haarlijn (2026-12-22): de kaartjes begonnen op het voorhoofd allemaal op dezelfde lijn, als een muts. Elk kaartje dat daar wortelt krijgt in aLok.z hoe ver
+   een punt van de wortel ligt (0,45 bij de wortel, 0 na HL.lang); de shader laat elk haar op zijn eigen plek beginnen. */
+var HL = { lang:0.022, hoek:80, hoog:0.115, uit:0.009, terug:0.012, golf:0.003, strook:0.034 };
+var HL_STIJL = { gekocht_ponytail:1, gekocht_bun:1, gekocht_k1:1, gekocht_k5:0.052, gekocht_k4:0.060 };   /* getal < 1: de lijn ligt minstens zo laag (m onder de kruin); daar hangen de krullen over hun eigen wortels heen */
+function haarlijnWortels(B, basis, leden, K, laagst){
+  var P = B.P, L = B.L, R = []; for(var b=0; b<17; b++) R.push([]);
+  leden.forEach(function(q){
+    if(q.length < 3) return;
+    var v1 = -1, v0 = 2, x = 0, y = 0, z = 0, m = 0, lang = 0;
+    q.forEach(function(j){ var v = L[(basis+j)*3+1]; if(v > v1) v1 = v; if(v < v0) v0 = v; });
+    var dv = v1 - v0; if(dv < 1e-5) return;
+    q.forEach(function(j){ var a = (basis+j)*3, v = L[a+1]; if(v > v1 - dv*0.02){ x += P[a]; y += P[a+1]; z += P[a+2]; m++; } });
+    x /= m; y /= m; z /= m;
+    if((K.top - y)/K.s > HL.hoog || Math.abs(Math.atan2(x-K.x, z-K.z))*180/Math.PI > HL.hoek || z < K.z) return;
+    R[Math.min(16, Math.round(Math.abs(Math.atan2(x-K.x, z-K.z))*36/Math.PI))].push((K.top - y)/K.s);
+    q.forEach(function(j){ var a = (basis+j)*3, dx = P[a]-x, dy = P[a+1]-y, dz = P[a+2]-z, d = Math.sqrt(dx*dx+dy*dy+dz*dz); if(d > lang) lang = d; });
+    q.forEach(function(j){ var a = (basis+j)*3; L[a+2] = 0.45 - 0.45*(v1 - L[a+1])/dv*lang/(HL.lang*K.s); });
+  });
+  /* de lijn: per 5 graden waar de meeste voorste kaartjes beginnen, glad gestreken zodat de hoeken bij de slaap rond worden */
+  var l = R.map(function(q){ if(q.length < 2) return 0; q.sort(function(a, b){ return a - b; }); return q[Math.floor((q.length-1)*0.8)]; });
+  for(b=0; b<17; b++) if(!l[b]){ for(var o=1; o<17; o++){ var c = l[b-o] || l[b+o]; if(c){ l[b] = c; break; } } if(!l[b]) l[b] = 0.05; }
+  for(var it=0; it<4; it++) l = l.map(function(x, i){ return (l[Math.abs(i-1)] + 2*x + l[Math.min(16, i+1)])/4; });
+  if(laagst) l = l.map(function(x, i){ return Math.max(x, laagst*(1 + i*i*0.004)); });
+  B.voor = l;
 }
 
 /* Doelvorm: een rond dak op een bijna rechte wand, gemeten aan het voorbeeld. De gidslijn loopt over het dak naar de wand en valt dan recht naar de zoom. */
@@ -14146,7 +14202,7 @@ function dekkingKaart(img){   /* textuur verkleind tot 256 px: dekking 0..1 */
     return function(a, b){ return u[Math.max(0, Math.min(w-1, ((1-b)*w)|0))*w + Math.max(0, Math.min(w-1, (a*w)|0))]; };
   }catch(e){ return function(){ return 0.6; }; }
 }
-function* ondergrond(B, nS, iS, i0, K, rand, dek, gat){
+function* ondergrond(B, nS, iS, i0, K, rand, dek, gat, zacht){
   var P = B.P, L = B.L, Ix = B.I, s = K.s, i, j, k, CR = 0.045, cel = new Map(), nr = new Int32Array(nS);
   /* vakje = richting vanuit het hoofd (onder het midden: rechtdoor omlaag), zodat haar en huid op dezelfde plek uitkomen */
   function vak(x, y, z){ var dx = (x-K.x)/s, dy = (y-K.top)/s + PAS_H, dz = (z-K.z)/s, h = Math.max(0, dy), l = Math.sqrt(dx*dx + h*h + dz*dz) || 1; return [Math.round(dx/l/CR), Math.round((dy > 0 ? dy/l : dy/0.085)/CR), Math.round(dz/l/CR)]; }
@@ -14189,8 +14245,24 @@ function* ondergrond(B, nS, iS, i0, K, rand, dek, gat){
   }
   var D1 = dichtst(haar, RC), leeg = new Uint8Array(nS); for(i=0; i<nS; i++) leeg[i] = D1[i] >= RC*0.999 ? 1 : 0;
   yield;
+  var voor = null, vast = null;   /* vast: achter de strook blijft de ondergrond heel */
+  if(zacht){   /* voor de lijn uit: dunner wordende haartjes op de huid (B.voor = lijn per 5 graden, uit haarlijnWortels) */
+    voor = new Float32Array(nS); vast = new Uint8Array(nS);
+    for(i=0; i<nS; i++){
+      var hx = P[i*3]-K.x, hz = P[i*3+2]-K.z, hk = Math.abs(Math.atan2(hx, hz))*180/Math.PI, hv = hk/5, ha = Math.min(16, hv|0), hh2 = (K.top - P[i*3+1])/s;
+      if(hk > HL.hoek + 6) continue;
+      var lijn = B.voor[ha]*(1 - Math.min(1, hv - ha)) + B.voor[Math.min(16, ha+1)]*Math.min(1, hv - ha) + (Math.sin(hx/s*61 + 0.7)*0.5 + Math.sin(hx/s*137 + 2.1)*0.5)*HL.golf;
+      voor[i] = (1 - I_glad(-HL.terug, HL.uit, hh2 - lijn))*(1 - I_glad(HL.hoek - 14, HL.hoek + 6, hk));
+      vast[i] = hh2 < lijn - HL.terug ? 1 : 0;
+      if(zacht < 1) voor[i] *= 1 - I_glad(0.004, HL.strook, lijn - hh2);   /* losse krullen: alleen een smalle strook, daarboven ligt de donkere ondergrond met krullen */
+      if(hk < HL.hoek - 14 && hh2 > lijn + HL.uit) voor[i] = -1;   /* voorhoofd: geen losse vlekjes ondergrond */
+    }
+    yield;
+  }
   var rnd = RC + (OG.vrij + OG.uit)*s, D2 = dichtst(leeg, rnd), W = new Float32Array(nS);
   for(i=0; i<nS; i++) W[i] = I_glad(RC + OG.vrij*s, rnd*0.999, D2[i])*rand[i];
+  if(voor) for(i=0; i<nS; i++) if(voor[i] > 0.001){ L[i*3+1] = 0.5 + 0.5*voor[i]; if(!vast[i]) W[i] *= 1 - I_glad(0.02, 0.4, voor[i])*(1 - I_glad(0.75, 1, voor[i])); }
+    else if(voor[i] < 0) W[i] = 0;   /* y > 0,5 = strook langs de haarlijn (obj 'haarlijn') */
   return W;
 }
 function vormPlan(az, V, s){
@@ -14328,16 +14400,23 @@ function kaartShader(mat){
         'vec4 hA0 = texture2D(tA, vLok.xy), hB0 = texture2D(tB, vLok.xy);\n' +
         'float hAl = uPak > 0.5 ? hA0.g : hA0.g*(0.5 + 0.5*smoothstep(0.0, 0.025, 1.0 - vLok.y)), hGr = hA0.r, hDz = hA0.b;\n' +
         'if(vLok.z > 0.5){ hAl = 1.0; hGr = uPak > 0.5 ? 0.20 : 0.34; hDz = 0.3; }\n' +
-        'float hOg = 1.0;\n' +
+        'float hOg = 1.0, hHr = 0.5;\n' +
         /* ondergrond van een gekocht kapsel: streepjes die achter op het hoofd samenkomen, zodat een groter gat ook haar lijkt */
         'if(vLok.z > 0.5 && uPak > 0.5){ vec3 q = vHp - uMid; float qh = atan(q.x, q.y*0.91 + q.z*0.41), qw = fwidth(qh);\n' +
         '  float s1 = mix(ogR(qh*70.0 + 300.0), 0.5, smoothstep(0.4, 1.2, qw*70.0)), s2 = mix(ogR(qh*190.0 + 900.0), 0.5, smoothstep(0.4, 1.2, qw*190.0));\n' +
         '  hOg = s1*0.45 + s2*0.55; hGr = 0.10 + 0.24*hOg; }\n' +
+        /* strook langs de haarlijn (aparte doorzichtige laag): haartjes die elk ergens anders beginnen; op elke afstand een paar pixels breed (stap per factor 2) */
+        '#ifdef HAARLIJN\nfloat hZw = clamp(vLok.y*2.0 - 1.0, 0.0, 1.0); { vec3 q = vHp - uMid; float qh = atan(q.x, q.y*0.91 + q.z*0.41), qw = fwidth(qh);\n' +
+        '  float hFq = exp2(floor(clamp(log2(1.1/max(qw, 1e-5)), 4.0, 8.4))); hHr = ogR(qh*hFq + 500.0)*0.65 + ogR(qh*hFq*2.0 + 900.0)*0.35;\n' +
+        '  hGr = 0.14 + 0.22*hHr; hDz = 0.6; }\n#endif\n' +
         /* randen van een haar zijn in de textuur donker: daar het gemiddelde van de textuur, anders krijgt elke lok een zwart randje */
         'if(vLok.z < 0.5 && uPak > 0.5){ float hRd = smoothstep(0.35, 0.85, hAl)*uRand + 1.0 - uRand; hGr = mix(0.27, hGr, hRd); hDz = mix(0.72, hDz, hRd); }\n' +
+        /* zachte haarlijn: elk haar begint op zijn eigen plek */
+        'if(vLok.z > 0.0 && vLok.z < 0.5){ float hWt = 1.0 - vLok.z/0.45, hWr = ogR(vLok.x*420.0)*0.65 + ogR(vLok.x*90.0 + 40.0)*0.35; hAl *= smoothstep(hWr - 0.12, hWr + 0.12, hWt + 0.02); }\n' +
         'float hAw = fwidth(hAl);\n' +
         'diffuseColor.a = clamp((hAl - uDek)/max(hAw*1.6, 0.0001) + 0.5, 0.0, 1.0);\n' +
         'if(vLok.z > 0.5) diffuseColor.a = uPak > 0.5 ? smoothstep(0.0, 0.35, vLok.x - (1.0 - vLok.x)*hOg*0.9) : vLok.x;\n' +
+        '#ifdef HAARLIJN\ndiffuseColor.a = clamp(hZw + (hHr - 0.5)*3.2*hZw*(1.0 - hZw), 0.0, 1.0);\n#endif\n' +
         'if(diffuseColor.a < 0.02) discard;\n' +
         'float hSh = pow(clamp(hGr*2.0, 0.0, 1.0), 1.45);\n' +
         'float hDp = mix(0.50, 1.20, smoothstep(0.30, 0.70, hDz));\n' +
@@ -14359,7 +14438,7 @@ function kaartShader(mat){
         'vec3 hTint = mix(diffuseColor.rgb*2.4 + vec3(0.02), vec3(0.5), 0.06 + hLum*0.4);\n' +
         'if(vLok.z < 0.5) totalEmissiveRadiance += (hTint*hG1*0.34 + diffuseColor.rgb*hG2*0.9 + hTint*hG3*0.12)*hNl*hM*vColor.r;');
   };
-  mat.customProgramCacheKey = function(){ return 'kapsel-kaart-3'; };
+  mat.customProgramCacheKey = function(){ return 'kapsel-kaart-4'; };
   mat.extensions = { derivatives:true };
 }
 
@@ -14508,6 +14587,12 @@ function maak(mesh, zones, stijl, opties, I){
   var obj = new THREE.Mesh(g, mat); obj.frustumCulled = false; obj.name = 'kapsel';
   var maatV = new THREE.Vector2();
   obj.onBeforeRender = function(rn){ var rt = rn.getRenderTarget(); if(rt) uni.uPxH.value = rt.height; else { rn.getDrawingBufferSize(maatV); uni.uPxH.value = maatV.y; } };
+  var zoomG = null, zoomM = null;
+  if(pakS && window.__haarlijnZacht !== false && HL_STIJL[stijl]){   /* strook langs de haarlijn: zelfde punten, doorzichtig over de huid (alpha-to-coverage kent maar 4 stappen = banden) */
+    zoomG = new THREE.BufferGeometry(); zoomM = new THREE.MeshStandardMaterial({ roughness:0.72, metalness:0, vertexColors:true, transparent:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2 });
+    zoomM.color = mat.color; zoomM.userData.uni = uni; zoomM.defines = Object.assign({}, zoomM.defines, { HAARLIJN:1 }); kaartShader(zoomM);
+    var zoomO = new THREE.Mesh(zoomG, zoomM); zoomO.frustumCulled = false; zoomO.name = 'haarlijn'; zoomO.renderOrder = 1; obj.add(zoomO);
+  }
   function zetKleur(naam){ mat.color.set(I.hex(naam)).convertSRGBToLinear(); }
   zetKleur(opties.kleur);
   var meting = { ms:0, tris:0, verts:0 };
@@ -14544,13 +14629,14 @@ function maak(mesh, zones, stijl, opties, I){
         var wt = 0; while(!(uni.tA.value.image && uni.tA.value.image.width) && wt++ < 600) yield;
         var dekT = dekkingKaart(uni.tA.value.image);
         if(window.__kapselSpriet !== false && SPRIET_STIJL[stijl]) pakD = pakSprieten(pakD, dekT);
-        if(window.__kapselKruin !== false && stijl === 'gekocht_k4') pakD = pakKruin(pakD);
+        if(window.__kapselKruin !== false && stijl === 'gekocht_k4') pakD = pakKruin(window.__kapselKern === false ? pakD : pakKern(pakD));
         if(window.__kapselRond !== false) pakD = pakRond(pakD);
         yield;
-        bouwPak(B, pakD, K, C, I, sdf, (x1b - x0b)/K.s/pakD.breed);
+        var zachtS = window.__haarlijnZacht !== false && HL_STIJL[stijl];
+        bouwPak(B, pakD, K, C, I, sdf, (x1b - x0b)/K.s/pakD.breed, zachtS);
         var rand = new Float32Array(nSchil), rL = stijl === 'gekocht_k4' ? 0.009 : 0.020;   /* zachte haarlijn; de losse kaartjes van k4 staan daar te ver uit elkaar, dus korter */
         for(i=0; i<nSchil; i++) rand[i] = I_glad(0.002, rL, bf[i]/K.s);
-        var W = window.__kapselOndergrond === false ? new Float32Array(nSchil) : yield* ondergrond(B, nSchil, S.index, 0, K, rand, dekT, stijl === 'gekocht_loose' ? OG.los : OG.gat);
+        var W = window.__kapselOndergrond === false ? new Float32Array(nSchil) : yield* ondergrond(B, nSchil, S.index, 0, K, rand, dekT, stijl === 'gekocht_loose' ? OG.los : OG.gat, zachtS);
         for(i=0; i<nSchil; i++) B.L[i*3] = W[i];
         for(i=0; i<S.index.length; i+=3) if(W[S.index[i]] + W[S.index[i+1]] + W[S.index[i+2]] > 0.02) B.I.push(S.index[i], S.index[i+1], S.index[i+2]);
       }
@@ -14577,6 +14663,11 @@ function maak(mesh, zones, stijl, opties, I){
       g.setAttribute('aLok', new THREE.BufferAttribute(Float32Array.from(B.L), 3));
       g.setAttribute('aZw', new THREE.BufferAttribute(Float32Array.from(B.Zw), 2));
       g.setIndex(new THREE.BufferAttribute(Uint32Array.from(B.I), 1));
+      if(zoomG){
+        var zI = []; for(i=0; i<S.index.length; i+=3) if(B.L[S.index[i]*3+1] + B.L[S.index[i+1]*3+1] + B.L[S.index[i+2]*3+1] > 1.501) zI.push(S.index[i], S.index[i+1], S.index[i+2]);
+        for(var zn in g.attributes) zoomG.setAttribute(zn, g.attributes[zn]);
+        zoomG.setIndex(new THREE.BufferAttribute(Uint32Array.from(zI), 1));
+      }
       g.computeBoundingSphere(); g.computeBoundingBox();
       meting.verts = nk; meting.tris = B.I.length/3;
       return;
@@ -14664,7 +14755,7 @@ function maak(mesh, zones, stijl, opties, I){
   return {
     groep:obj, stijl:stijl, herbouw:herbouw, herbouwStappen:herbouwStappen, stijf:stijf,
     verouderd:function(){ return verouderd; }, bouwt:function(){ return bouwt; }, stap:function(dt, theta){ if(verouderd || bouwt) return false; return zwaai(dt, theta); },
-    zet:function(o){ if(o && o.kleur) zetKleur(o.kleur); }, dispose:function(){ g.dispose(); mat.dispose(); if(uni.tA.value) uni.tA.value.dispose(); if(uni.tB.value) uni.tB.value.dispose(); },
+    zet:function(o){ if(o && o.kleur) zetKleur(o.kleur); }, dispose:function(){ g.dispose(); mat.dispose(); if(zoomG){ zoomG.dispose(); zoomM.dispose(); } if(uni.tA.value) uni.tA.value.dispose(); if(uni.tB.value) uni.tB.value.dispose(); },
     meting:meting, gids:function(){ return null; },
     info:function(){ return stijl + ': ' + meting.verts + ' punten, ' + meting.tris + ' driehoeken, ' + meting.ms.toFixed(0) + ' ms'; }
   };
