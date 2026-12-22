@@ -12664,9 +12664,9 @@ var RIJEN = [
 ];
 var VOOR_TOT = 60, VOOR_VRIJ = 38, BUIG = 1.7, BUIG_K = 0.25, SEG = 0.03;
 function veer(i){ return 0.55*Math.exp(-i/1.6) + 0.006; }
-var HAARLIJN = [[0,0.050],[35,0.056],[60,0.072],[80,0.084],[100,0.090],[120,0.130],[150,0.175],[180,0.190]];
-function haarlijn(az){
-  az = Math.abs(az);
+var HAARLIJN_STD = [[0,0.050],[35,0.056],[60,0.072],[80,0.084],[100,0.090],[120,0.130],[150,0.175],[180,0.190]];
+function haarlijn(az, lijn){
+  var HAARLIJN = lijn || HAARLIJN_STD; az = Math.abs(az);
   for(var i=1;i<HAARLIJN.length;i++){
     if(az <= HAARLIJN[i][0]){ var a = HAARLIJN[i-1], b = HAARLIJN[i], t = (az - a[0])/(b[0] - a[0]); return a[1] + (b[1] - a[1])*t; }
   }
@@ -13257,11 +13257,19 @@ function maakBril(mesh, D){
    Procedureel op de hoofdhuid, zonder extra data: een schil over de huid binnen de haarlijn (haarlijnVeld, dezelfde lijn als
    het kapsel), op de lijn f = 0 precies afgeknipt en daarna verfijnd. Elke schilvertex hangt barycentrisch aan een
    lichaamsdriehoek, dus hij volgt elk lichaam uit de generator. Geen physics.
-   - Buzz cut: 1 mm boven de huid, half doorzichtig met een zachte haarlijn, fijne korrel in de shader.
+   - Buzz cut (vernieuwd 2026-12-21): losse stoppels in plaats van een effen laag. Een in code getekende tegel met korte haartjes ligt in
+     stralen vanuit de kruin (dus de haren lopen met de groeirichting mee) en wordt in een paar dunne lagen boven elkaar getekend, van
+     wortel tot punt. Haarlijn met inhammen, bakkebaarden en een uitlopende nek; aan de rand staan minder en kortere haartjes.
    - Afro: de schil radiaal opgeblazen vanuit het midden van de schedel, gladgestreken (Taubin) tot een bol, met krullen als
      lage bulten in de vorm en als reliëf in de shader. */
 var STIJLEN = ['013', 'buzz', 'afro'];
-var BUZZ = { dik:0.0012, rand:0.010, dekking:0.80, korrel:900, korrelSterk:0.45, verfijn:1 };
+var BUZZ = { verfijn:1, lengte:0.0022, los:0.0003, lagen:[1, 2, 3], tegel:0.034, onder:0.42, studio:[0.42, 0.62], rand:0.03, kleur:[0.62, 0.80], vol:0.86 };
+   /* lengte (m), los = onderste laag boven de huid, lagen per kwaliteit (laag/middel/hoog), tegel = maat van het patroon (m), studio = licht
+      uit de omgeving van onder en van boven, rand = zachte weerschijn langs de omtrek, onder = dekking
+      van de schaduw op de hoofdhuid, kleur = factor op de haarkleur, donker en licht haar
+      (korte haren vangen minder licht dan een glad vlak; blond werd daar olijfgroen van), vol = aandeel haren op de kruin */
+/* haarlijn van de buzz cut: hoek opzij van het gezicht (graden) -> afstand onder de kruin: inham, slaappunt, bakkebaard, achter het oor, nek */
+var BUZZ_LIJN = [[0,0.049],[18,0.049],[32,0.043],[44,0.048],[56,0.070],[66,0.082],[73,0.098],[78,0.132],[83,0.130],[89,0.114],[102,0.114],[110,0.142],[122,0.162],[140,0.186],[180,0.196]];
 var AFRO = { dik:0.060, band:0.035, verfijn:2, glad:30, nek:[0.10, 0.20, 0.35], voor:0.40, laag:[0.03, 0.16, 0.70], op:0.12,
              krul:0.006, krulSchaal:45,
              korrel:260, korrelSterk:0.45, relief:0.0035, ruwheid:0.95 };
@@ -13365,30 +13373,122 @@ function korrelShader(mat, schaal, sterk, relief){
   mat.extensions = { derivatives:true };
 }
 
+/* ------------------------------------------------------------ buzz cut: stoppels */
+/* oren vrij: < 0 op het oor (m, hoofdmaat 1) */
+function buzzOor(x, h, K){ return Math.max(K.oorX - Math.abs(x), 0.080 - h, h - 0.150); }
+/* hoeveel lager het oor zit dan bij het lichaam waarop BUZZ_LIJN getekend is (bovenkant op 0,095; bij een vrouwelijk hoofd ~0,104) */
+function oorZak(pos, zones, K){
+  var i, x, h, mx = 0, top = 1, half = 0;
+  for(i=0;i<zones.length;i++){ if(zones[i] !== 0) continue; h = (K.top - pos[i*3+1])/K.s; x = (pos[i*3] - K.x)/K.s; if(h > 0.07 && h < 0.20 && x > mx) mx = x; if(h > 0.035 && h < 0.09 && x > half) half = x; }
+  K.oorX = half + 0.0055;   /* schedel naast het oor: een vrouwelijk hoofd is hier naar verhouding breder */
+  for(i=0;i<zones.length;i++){ if(zones[i] !== 0) continue; h = (K.top - pos[i*3+1])/K.s; x = (pos[i*3] - K.x)/K.s; if(h > 0.05 && h < 0.20 && x > mx - 0.010 && h < top) top = h; }
+  return klem(top - 0.095, -0.010, 0.020);
+}
+function buzzLijn(hoek, zak){ var a = Math.abs(hoek); return haarlijn(a, BUZZ_LIJN) + zak*0.6*glad01(70, 88, a)*(1 - glad01(105, 135, a)); }
+function buzzVeld(pos, nor, zones, K){   /* ruim om de haarlijn heen: de echte rand is de dichtheid per punt (buzzPunten) */
+  var n = zones.length, f = new Float32Array(n), zak = K.oorZak = oorZak(pos, zones, K);
+  for(var i=0;i<n;i++){
+    if(zones[i] !== 0){ f[i] = -1; continue; }
+    var x = pos[i*3] - K.x, z = pos[i*3+2] - K.z, rl = Math.sqrt(x*x + z*z), h = (K.top - pos[i*3+1])/K.s;
+    if(h > 0.06 && (rl < 0.042*K.s || (nor[i*3]*x + nor[i*3+2]*z)/(rl || 1) < -0.2)){ f[i] = -1; continue; }
+    f[i] = Math.min(buzzLijn(Math.atan2(x, z)*180/Math.PI, zak) + 0.012 - h, buzzOor(x/K.s, h - zak, K)*2.5 + 0.004) * K.s;
+  }
+  return f;
+}
+/* per schilpunt: plek in stralen rond de kruin (xy, m), afstand tot de kruinas (z), dichtheid (w) en lengte 0..1 */
+function buzzPunten(bp, n, K, uitK, uitL){
+  var cy = K.top - 0.095*K.s, hel = 0.50, ay = Math.cos(hel), az = -Math.sin(hel);
+  for(var i=0;i<n;i++){
+    var x = bp[i*3] - K.x, y = bp[i*3+1] - cy, z = bp[i*3+2] - K.z, d = Math.sqrt(x*x + y*y + z*z) || 1;
+    var op = y*ay + z*az, vz = z*ay - y*az, rho = Math.sqrt(x*x + vz*vz), th = Math.atan2(rho, op), boog = th*0.095*K.s;
+    var q = rho > 1e-6 ? boog/rho : 0;
+    uitK[i*4] = x*q; uitK[i*4+1] = vz*q; uitK[i*4+2] = rho;
+    var h = (K.top - bp[i*3+1])/K.s, hoek = Math.atan2(x, z)*180/Math.PI, ah = Math.abs(hoek);
+    var onreg = (ruis3(bp[i*3]*170 + 9, bp[i*3+1]*170, bp[i*3+2]*170) - 0.5)*0.005;   /* geen kaarsrechte lijn */
+    var rand = buzzLijn(hoek, K.oorZak) + onreg - h, nek = glad01(95, 150, ah);
+    var dv = glad01(-0.004, 0.020 + 0.026*nek, rand), dOor = glad01(0.0, 0.010, buzzOor(x/K.s, h - K.oorZak, K)*2.5 - 0.001);
+    uitK[i*4+3] = dv*dOor*BUZZ.vol;
+    uitL[i] = (0.35 + 0.65*glad01(0, 0.020 + 0.035*Math.max(nek, glad01(50, 75, ah)), rand)) * (0.4 + 0.6*dOor);   /* korter naar de rand, zoals bij de kapper */
+  }
+}
+var _stoppels = null;
+/* Tegel met haartjes, langs v (van de kruin af). r = dekking, g = volgnummer van het haar x r, b = plek langs het haar (wortel 0, punt 1) x r. */
+function stoppelTegel(){
+  if(_stoppels) return _stoppels;
+  var N = 512, c = document.createElement('canvas'); c.width = c.height = N;
+  var x = c.getContext('2d'), r = rnd(20261221); x.fillStyle = '#000'; x.fillRect(0, 0, N, N); x.lineCap = 'butt';
+  for(var i=0;i<3000;i++){
+    var px = r()*N, py = r()*N, l = 30 + r()*20, a = (r() - 0.5)*0.75, dx = Math.sin(a)*l, dy = Math.cos(a)*l, g = Math.round(r()*255);
+    x.lineWidth = 2.2 + r()*1.8;
+    for(var ox=-N; ox<=N; ox+=N) for(var oy=-N; oy<=N; oy+=N){
+      var X = px + ox, Y = py + oy; if(X < -60 || Y < -60 || X > N+60 || Y > N+60) continue;
+      var v = x.createLinearGradient(X, Y, X+dx, Y+dy); v.addColorStop(0, 'rgb(255,'+g+',0)'); v.addColorStop(1, 'rgb(255,'+g+',255)');
+      x.strokeStyle = v; x.beginPath(); x.moveTo(X, Y); x.lineTo(X+dx, Y+dy); x.stroke();
+    }
+  }
+  var t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.flipY = false; t.anisotropy = 2; return _stoppels = t;
+}
+function stoppelShader(mat, uni){
+  mat.onBeforeCompile = function(sh){
+    sh.uniforms.uStop = { get value(){ return stoppelTegel(); } }; sh.uniforms.uStopL = uni.lagen;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aKruin;\nattribute float aLengte;\nattribute float aLaag;\nuniform float uStopL;\nvarying vec4 vKruin;\nvarying float vLaag;\nvarying vec3 vStud;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKruin = aKruin; vLaag = uStopL > 1.5 ? aLaag/(uStopL - 1.0) : 0.0;\n' +
+        'transformed += objectNormal * (' + BUZZ.los.toFixed(5) + ' + vLaag*aLengte*' + BUZZ.lengte.toFixed(5) + ');')
+      .replace('#include <fog_vertex>', '#include <fog_vertex>\n{ vec3 wn = normalize(mat3(modelMatrix)*objectNormal); float vn = 1.0 - max(0.0, dot(normalize(transformedNormal), normalize(-mvPosition.xyz)));\n' +
+        '  vStud = vec3(mix(' + BUZZ.studio[0].toFixed(3) + ', ' + BUZZ.studio[1].toFixed(3) + ', wn.y*0.5 + 0.5), 0.016 + vn*vn*vn*' + BUZZ.rand.toFixed(3) + ', 1.0 - vn); }');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uStop;\nuniform float uStopL;\nvarying vec4 vKruin;\nvarying float vLaag;\nvarying vec3 vStud;')
+      .replace('#include <envmap_fragment>', 'outgoingLight += diffuseColor.rgb*vStud.x + vec3(vStud.y)*sqrt(diffuseColor.rgb);\n#include <envmap_fragment>')
+      .replace('#include <color_fragment>', `{
+  if(vKruin.w < 0.004) discard;
+  vec2 q = vKruin.xy, qx = dFdx(q), qy = dFdy(q); float r2 = max(dot(q, q), 1e-7), r = sqrt(r2);
+  /* hoek rond de kruin, met een draai in de kruin zelf; helling uit de plek, want atan springt achter */
+  float hk = atan(q.y, q.x)*0.15915494 + 0.16*exp(-r*45.0), hx = (q.x*qx.y - q.y*qx.x)/r2*0.15915494, hy = (q.x*qy.y - q.y*qy.x)/r2*0.15915494;
+  /* aantal tegels rond de kruin in machten van 2: haartjes blijven overal ongeveer even dik */
+  float lg = max(0.0, log2(max(vKruin.z, 0.001)*6.2831853/${BUZZ.tegel.toFixed(4)}) + 0.5), n0 = exp2(floor(lg));
+  float v = r/${BUZZ.tegel.toFixed(4)}, vx = dot(q, qx)/r/${BUZZ.tegel.toFixed(4)}, vy = dot(q, qy)/r/${BUZZ.tegel.toFixed(4)};
+  /* een tegelmaat per laag: de overgang tussen twee maten verspringt per laag en blijft zo onzichtbaar (scheelt de helft van de textuurlezingen) */
+  float n1 = fract(lg) > 0.35 + 0.3*vLaag ? n0*2.0 : n0;
+  vec3 s = texture2DGradEXT(uStop, vec2(hk*n1, v), vec2(hx*n1, vx), vec2(hy*n1, vy)).rgb;
+  float nr = s.g/max(s.r, 0.02), t = s.b/max(s.r, 0.02);
+  float er = smoothstep(nr - 0.10, nr + 0.10, vKruin.w*1.2 - 0.1);   /* dunner naar de haarlijn: haar voor haar weg */
+  float laag = uStopL > 1.5 ? 1.0 - smoothstep(0.28, 0.62, abs(t - vLaag)) : 1.0;
+  float haar = s.r*er*laag*mix(1.0, smoothstep(0.08, 0.45, vStud.z), vLaag),   /* langs de omtrek geen losse rand om het hoofd */
+     onder = vLaag < 0.01 ? ${BUZZ.onder.toFixed(3)}*vKruin.w*vKruin.w : 0.0;
+  float a = haar*0.92 + onder*(1.0 - haar*0.92);
+  if(a < 0.01) discard;
+  vec3 kl = diffuseColor.rgb*mix(0.62, 1.30, t)*(0.72 + 0.56*fract(nr*7.31));
+  diffuseColor = vec4(mix(diffuseColor.rgb*0.75, kl, haar*0.92/a), diffuseColor.a*a);
+}`);
+  };
+  mat.customProgramCacheKey = function(){ return 'stoppels4'; };
+  mat.extensions = { derivatives:true, shaderTextureLOD:true };
+}
+
 function maakSchilKapsel(mesh, zones, stijl, opties){
   opties = opties || {};
   var geo = mesh.geometry, afro = stijl === 'afro', C = afro ? AFRO : BUZZ;
   var K = meetHoofd(geo.attributes.position.array, zones);
-  var fV = haarlijnVeld(geo.attributes.position.array, geo.attributes.normal.array, zones, K, true);
+  var fV = (afro ? haarlijnVeld : buzzVeld)(geo.attributes.position.array, geo.attributes.normal.array, zones, K, true);
   var S = huidSchil(geo, fV, C.verfijn), n = S.n;
   S.til = afro ? 0.0004 : 0;   /* afro 0,4 mm los van de huid: geen puntjes langs de haarlijn */
   var hp = new Float32Array(n*3), bp = new Float32Array(n*3), bn = new Float32Array(n*3), bf = new Float32Array(n);
-  var g = new THREE.BufferGeometry();
+  var g = afro ? new THREE.BufferGeometry() : new THREE.InstancedBufferGeometry();   /* buzz: dezelfde schil een paar keer boven elkaar */
   g.setAttribute('position', new THREE.BufferAttribute(hp, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n*3), 3));
   g.setIndex(new THREE.BufferAttribute(S.index, 1));
-  var mat;
+  var mat, lagen = { value:C.lagen ? C.lagen[2] : 1 };
   if(afro){
     mat = new THREE.MeshStandardMaterial({ color:0x4a2e1c, roughness:C.ruwheid, metalness:0, side:THREE.DoubleSide });
     korrelShader(mat, C.korrel, C.korrelSterk, C.relief);
   } else {
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n*4), 4));
-    mat = new THREE.MeshStandardMaterial({ color:0x4a2e1c, roughness:0.9, metalness:0, vertexColors:true, transparent:true,
+    g.setAttribute('aKruin', new THREE.BufferAttribute(new Float32Array(n*4), 4)); g.setAttribute('aLengte', new THREE.BufferAttribute(new Float32Array(n), 1));
+    g.setAttribute('aLaag', new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 2, 3, 4, 5]), 1)); g.instanceCount = lagen.value;
+    mat = new THREE.MeshLambertMaterial({ color:0x4a2e1c, transparent:true,   /* licht per punt: een paar lagen Standard kostte van dichtbij evenveel als de rest van het beeld */
       depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-4 });
-    korrelShader(mat, C.korrel, C.korrelSterk, 0);
+    stoppelShader(mat, { lagen:lagen });
   }
   var obj = new THREE.Mesh(g, mat); obj.frustumCulled = false; obj.name = 'kapsel'; obj.renderOrder = afro ? 0 : 1;
-  function zetKleur(naam){ mat.color.set(kleurHex(naam)).convertSRGBToLinear(); }
+  function zetKleur(naam){ mat.color.set(kleurHex(naam)).convertSRGBToLinear(); if(!afro) mat.color.multiplyScalar(C.kleur[0] + (C.kleur[1] - C.kleur[0])*glad01(0.05, 0.35, mat.color.r*0.3 + mat.color.g*0.6 + mat.color.b*0.1)); }
   zetKleur(opties.kleur);
 
   /* buren voor het gladstrijken (alleen de afro) */
@@ -13402,17 +13502,13 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
   }
   var tmp = afro ? new Float32Array(n*3) : null, los = afro ? new Float32Array(n) : null;
 
+  var geplaatst = false;
   function bereken(){
     schilOpLichaam(S, geo, fV, bp, bn, bf);
     var i;
     if(!afro){
-      var col = g.attributes.color.array, rand = C.rand*K.s;
-      for(i=0; i<n; i++){
-        var al = glad01(0, rand, bf[i]);
-        hp[i*3] = bp[i*3] + bn[i*3]*C.dik*al; hp[i*3+1] = bp[i*3+1] + bn[i*3+1]*C.dik*al; hp[i*3+2] = bp[i*3+2] + bn[i*3+2]*C.dik*al;
-        col[i*4] = 1; col[i*4+1] = 1; col[i*4+2] = 1; col[i*4+3] = C.dekking*al;
-      }
-      g.attributes.color.needsUpdate = true;
+      hp.set(bp);
+      if(!geplaatst){ geplaatst = true; buzzPunten(bp, n, K, g.attributes.aKruin.array, g.attributes.aLengte.array); }   /* een keer: het patroon blijft vast op de huid */
       return;
     }
     /* afro: radiaal vanuit het midden van de schedel; dun aan de haarlijn, dunner in de nek en aan het voorhoofd */
@@ -13478,9 +13574,10 @@ function maakSchilKapsel(mesh, zones, stijl, opties){
     verouderd: function(){ return false; }, bouwt: function(){ return bouwt; },
     stap: function(){ return false; },   /* geen physics */
     zet: function(o){ if(o && o.kleur) zetKleur(o.kleur); },
+    kwaliteit: function(k){ if(!C.lagen) return; var a = C.lagen[k] || 1; if(a !== lagen.value){ lagen.value = a; g.instanceCount = a; } },   /* 0 laag, 1 middel, 2 hoog */
     dispose: function(){ g.dispose(); mat.dispose(); },
     meting: meting, gids: function(){ return null; },
-    info: function(){ return stijl + ': ' + n + ' vertices, ' + (S.index.length/3) + ' driehoeken; ' + meting.ms.toFixed(0) + ' ms'; }
+    info: function(){ return stijl + ': ' + n + ' vertices, ' + (S.index.length/3) + ' driehoeken x ' + lagen.value + '; ' + meting.ms.toFixed(0) + ' ms'; }
   };
 }
 
@@ -13804,10 +13901,57 @@ function pakLaad(naam){
     return { breed:v.getFloat32(8, true), P:new Int16Array(b.slice(o, o + nV*6)), U:new Uint16Array(b.slice(o + nV*6, o + nV*10)), K:new Uint16Array(b.slice(o + nV*10, o + nV*12)), I:breed4 ? new Uint32Array(b.slice(o + nV*12, o + nV*12 + nI*4)) : new Uint16Array(b.slice(o + nV*12, o + nV*12 + nI*2)) };
   });
 }
+/* Hoofdvorm (2026-12-22, toesteltest: kale plekken rond staart en knot, brede scheiding bij de vlechten). De gekochte kaartjes liggen goed op het hoofd van een
+   gemiddelde vrouw; op een ander hoofd (man, eigen hoofdvorm) stak de schedel er tot 8 mm doorheen. PAS_REF = hoe ver de huid daar vanaf de hartlijn ligt
+   (0,1 mm; 13 richtingen van gezicht naar achterhoofd x 13 rijen van kruin naar nek), bij een hoofd van PAS_B breed. Het verschil met dit hoofd schuift het haar mee. */
+var PAS_REF = [
+  1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021, 1021,
+  987, 985, 986, 983, 982, 984, 985, 985, 986, 986, 985, 988, 993,
+  998, 992, 1010, 973, 965, 961, 960, 970, 995, 1030, 986, 1023, 1009,
+  997, 978, 961, 933, 893, 920, 907, 919, 900, 980, 1025, 1011, 1043,
+  974, 968, 932, 877, 835, 790, 785, 804, 867, 911, 981, 984, 1000,
+  957, 965, 904, 823, 760, 723, 719, 732, 795, 882, 923, 940, 982,
+  937, 861, 881, 825, 744, 704, 700, 724, 767, 852, 888, 900, 899,
+  1006, 848, 884, 842, 746, 701, 714, 698, 720, 772, 813, 838, 850,
+  1034, 907, 884, 808, 719, 672, 703, 597, 610, 627, 636, 644, 655,
+  1007, 924, 810, 733, 643, 555, 516, 503, 511, 541, 559, 581, 585,
+  905, 832, 665, 521, 456, 436, 448, 474, 509, 560, 569, 586, 585,
+  321, 321, 323, 321, 333, 369, 418, 464, 545, 639, 670, 648, 636,
+  225, 224, 237, 260, 299, 345, 424, 534, 725, 909, 850, 767, 740];
+var PAS_K = 13, PAS_R = 13, PAS_H = 0.1, PAS_B = 0.1428;   /* rij 0-6: van recht omhoog tot opzij; 7-12: elke 25 mm lager */
+function pasMeet(K, I, sdf, breed){
+  var uit = new Float32Array(PAS_K*PAS_R), s = K.s, sx = s*breed/PAS_B;
+  for(var r=0; r<PAS_R; r++) for(var k=0; k<PAS_K; k++){
+    var az = k/(PAS_K-1)*Math.PI, el = Math.max(0, 1 - r/6)*Math.PI/2, y0 = r > 6 ? -(r-6)*0.025 : 0, som = 0;
+    for(var kant=-1; kant<=1; kant+=2){
+      var dx = Math.sin(az)*Math.cos(el)*kant, dy = Math.sin(el), dz = Math.cos(az)*Math.cos(el), t = 0.19, d = 1;
+      for(; t > 0.02; t -= 0.002){ d = I.sdfWaarde(sdf, K.x + dx*t*sx, K.top - PAS_H*s + (y0 + dy*t)*s, K.z + dz*t*s); if(d <= 0) break; }
+      som += t + 0.002*(d <= 0 ? Math.min(1, -d/0.002) : 0);
+    }
+    uit[r*PAS_K + k] = som/2;
+  }
+  return uit;
+}
+/* richting en rij van een punt en de waarde in de tabel daar */
+function pasLees(T, x, y, z){
+  var h = y + PAS_H, az = Math.atan2(Math.abs(x), z)/Math.PI*(PAS_K-1), r = h > 0 ? 6*(1 - Math.atan2(h, Math.sqrt(x*x + z*z))/(Math.PI/2)) : 6 - h/0.025;
+  if(r > PAS_R-1.001) r = PAS_R-1.001; if(az > PAS_K-1.001) az = PAS_K-1.001;
+  var a = az|0, b = r|0, fa = az-a, fb = r-b, i = b*PAS_K + a;
+  return (T[i]*(1-fa) + T[i+1]*fa)*(1-fb) + (T[i+PAS_K]*(1-fa) + T[i+PAS_K+1]*fa)*fb;
+}
 function bouwPak(B, D, K, C, I, sdf, breedNu){
   var Pq = D.P, Uq = D.U, Ix = D.I, Kq = D.K, n = Pq.length/3, i, j;
   var P = new Float32Array(n*3), s = K.s, sx = breedNu*s;
   for(i=0; i<n; i++){ P[i*3] = K.x + Pq[i*3]/16000*sx; P[i*3+1] = K.top + Pq[i*3+1]/16000*s; P[i*3+2] = K.z + Pq[i*3+2]/16000*s; }
+  var br = PAS_B/D.breed, nuT = pasMeet(K, I, sdf, breedNu*D.breed);
+  if(window.__kapselPas !== false){
+    var Tv = new Float32Array(nuT.length); for(i=0; i<Tv.length; i++) Tv[i] = nuT[i] - PAS_REF[i]/10000 + 0.002;
+    for(i=0; i<n; i++){
+      var qx = Pq[i*3]/16000*br, qy = Pq[i*3+1]/16000, qz = Pq[i*3+2]/16000; if(qy < -0.27) continue;
+      var pv = pasLees(Tv, qx, qy, qz)*(1 - I_glad(0.20, 0.27, -qy)), qh = Math.max(0, qy + PAS_H), ql = Math.sqrt(qx*qx + qh*qh + qz*qz) || 1;
+      P[i*3] += qx/ql*pv*sx/br; P[i*3+1] += qh/ql*pv*s; P[i*3+2] += qz/ql*pv*s;
+    }
+  }
   /* per kaartje: van wortel naar punt wegduwen; wat hoger is geduwd, neemt het stuk eronder mee */
   var nK = 0; for(i=0; i<n; i++) if(Kq[i] >= nK) nK = Kq[i] + 1;
   var leden = []; for(i=0; i<nK; i++) leden.push([]);
@@ -13846,6 +13990,65 @@ function bouwPak(B, D, K, C, I, sdf, breedNu){
 }
 
 /* Doelvorm: een rond dak op een bijna rechte wand, gemeten aan het voorbeeld. De gidslijn loopt over het dak naar de wand en valt dan recht naar de zoom. */
+/* Ondergrond (2026-12-22): donkere laag op de hoofdhuid waar lokken gaten laten (tussen de plukken, scheiding, rond elastiek en knot). Alleen ONDER het haar: per
+   punt van de schil hoeveel haar er ligt (driehoeken x dekking uit de textuur), gaten tot 2 x OG.gat dichten, en langs de buitenrand van het kapsel laten uitlopen,
+   zodat er geen band langs de haarlijn ontstaat (toesteltest 2026-11-06). Geeft per schilpunt 0..1. */
+var OG = { gat:0.018, los:0.009, vrij:0.004, uit:0.012, vol:0.55 };   /* los: bij loshangend haar kleiner, anders loopt het open voorhoofd dicht */
+function dekkingKaart(img){   /* textuur verkleind tot 256 px: dekking 0..1 */
+  try{
+    var w = 256, c = document.createElement('canvas'); c.width = c.height = w; var x = c.getContext('2d', { willReadFrequently:true });
+    x.drawImage(img, 0, 0, w, w); var d = x.getImageData(0, 0, w, w).data, u = new Float32Array(w*w);
+    for(var i=0; i<u.length; i++) u[i] = I_glad(0.15, 0.55, d[i*4+1]/255);
+    return function(a, b){ return u[Math.max(0, Math.min(w-1, ((1-b)*w)|0))*w + Math.max(0, Math.min(w-1, (a*w)|0))]; };
+  }catch(e){ return function(){ return 0.6; }; }
+}
+function* ondergrond(B, nS, iS, i0, K, rand, dek, gat){
+  var P = B.P, L = B.L, Ix = B.I, s = K.s, i, j, k, CR = 0.045, cel = new Map(), nr = new Int32Array(nS);
+  /* vakje = richting vanuit het hoofd (onder het midden: rechtdoor omlaag), zodat haar en huid op dezelfde plek uitkomen */
+  function vak(x, y, z){ var dx = (x-K.x)/s, dy = (y-K.top)/s + PAS_H, dz = (z-K.z)/s, h = Math.max(0, dy), l = Math.sqrt(dx*dx + h*h + dz*dz) || 1; return [Math.round(dx/l/CR), Math.round((dy > 0 ? dy/l : dy/0.085)/CR), Math.round(dz/l/CR)]; }
+  function sleutel(a, b, c){ return (a+100)*1000000 + (b+300)*1000 + c+100; }
+  function opp(a, b, c){ var ax = P[b*3]-P[a*3], ay = P[b*3+1]-P[a*3+1], az = P[b*3+2]-P[a*3+2], bx = P[c*3]-P[a*3], by = P[c*3+1]-P[a*3+1], bz = P[c*3+2]-P[a*3+2]; var x = ay*bz-az*by, y = az*bx-ax*bz, z = ax*by-ay*bx; return Math.sqrt(x*x+y*y+z*z)/2; }
+  function tel(a, b, c, soort){   /* oppervlak over de vakjes verdelen; grote driehoeken met meer punten */
+    var o = opp(a, b, c), m = Math.max(1, Math.min(6, Math.ceil(Math.sqrt(o)/0.004))), deel = o/(m*m);
+    for(var p=0; p<m; p++) for(var q=0; q<2*p+1; q++){
+      var r = q >> 1, op = q & 1, wa = 1 - (p + (op ? 1/3 : 2/3))/m, wc = (r + (op ? 2/3 : 1/3))/m, wb = 1 - wa - wc;
+      var x = P[a*3]*wa + P[b*3]*wb + P[c*3]*wc, y = P[a*3+1]*wa + P[b*3+1]*wb + P[c*3+1]*wc, z = P[a*3+2]*wa + P[b*3+2]*wb + P[c*3+2]*wc;
+      if(soort && (K.top - y)/s > 0.27) continue;
+      var v = vak(x, y, z), sl = sleutel(v[0], v[1], v[2]), g = cel.get(sl); if(!g){ if(soort) continue; g = [0, 0]; cel.set(sl, g); }
+      g[soort] += soort ? deel*dek(L[a*3]*wa + L[b*3]*wb + L[c*3]*wc, L[a*3+1]*wa + L[b*3+1]*wb + L[c*3+1]*wc) : deel;
+    }
+  }
+  for(i=0; i<iS.length; i+=3) tel(iS[i], iS[i+1], iS[i+2], 0);
+  yield;
+  for(i=i0; i<Ix.length; i+=3){ tel(Ix[i], Ix[i+1], Ix[i+2], 1); if(i % 60000 === i0 % 60000) yield; }
+  var haar = new Uint8Array(nS), raster = new Map(), RC = gat*s;
+  function rk(x, y, z){ return (Math.floor(x/RC)+500)*1000000 + (Math.floor(y/RC)+100)*1000 + Math.floor(z/RC)+500; }
+  for(i=0; i<nS; i++){
+    var v = vak(P[i*3], P[i*3+1], P[i*3+2]), hs = 0, hh = 0;
+    for(var a=-1; a<=1; a++) for(var b=-1; b<=1; b++) for(var c=-1; c<=1; c++){ var g = cel.get(sleutel(v[0]+a, v[1]+b, v[2]+c)); if(g){ hs += g[0]; hh += g[1]; } }
+    haar[i] = hh > hs*OG.vol ? 1 : 0;
+    var q = rk(P[i*3], P[i*3+1], P[i*3+2]), lijst = raster.get(q); if(lijst) lijst.push(i); else raster.set(q, [i]);
+  }
+  yield;
+  function dichtst(wie, max){   /* afstand van elk punt tot het dichtste punt met wie = 1 */
+    var uit = new Float32Array(nS).fill(max), m = Math.ceil(max/RC);
+    for(var i=0; i<nS; i++){
+      if(wie[i]){ uit[i] = 0; continue; }
+      var x = P[i*3], y = P[i*3+1], z = P[i*3+2], best = max*max;
+      for(var a=-m; a<=m; a++) for(var b=-m; b<=m; b++) for(var c=-m; c<=m; c++){
+        var l = raster.get(rk(x + a*RC, y + b*RC, z + c*RC)); if(!l) continue;
+        for(var j=0; j<l.length; j++){ var k = l[j]; if(!wie[k]) continue; var dx = P[k*3]-x, dy = P[k*3+1]-y, dz = P[k*3+2]-z, d = dx*dx+dy*dy+dz*dz; if(d < best) best = d; }
+      }
+      uit[i] = Math.sqrt(best);
+    }
+    return uit;
+  }
+  var D1 = dichtst(haar, RC), leeg = new Uint8Array(nS); for(i=0; i<nS; i++) leeg[i] = D1[i] >= RC*0.999 ? 1 : 0;
+  yield;
+  var rnd = RC + (OG.vrij + OG.uit)*s, D2 = dichtst(leeg, rnd), W = new Float32Array(nS);
+  for(i=0; i<nS; i++) W[i] = I_glad(RC + OG.vrij*s, rnd*0.999, D2[i])*rand[i];
+  return W;
+}
 function vormPlan(az, V, s){
   var sa = Math.sin(az), ca = Math.cos(az), e = 2/V.n;
   return [V.A*s*(sa < 0 ? -1 : 1)*Math.pow(Math.abs(sa), e), (ca > 0 ? V.Bv : V.Ba)*s*(ca < 0 ? -1 : 1)*Math.pow(Math.abs(ca), e)];
@@ -13964,24 +14167,31 @@ function kaart(B, c, K, C, I, sdf, r, o){
 
 function kaartShader(mat){
   mat.onBeforeCompile = function(sh){
-    var u = mat.userData.uni; sh.uniforms.tA = u.tA; sh.uniforms.tB = u.tB; sh.uniforms.uZw = u.uZw; sh.uniforms.uAs = u.uAs; sh.uniforms.uZwF = u.uZwF; sh.uniforms.uDek = u.uDek; sh.uniforms.uPak = u.uPak;
+    var u = mat.userData.uni; sh.uniforms.tA = u.tA; sh.uniforms.tB = u.tB; sh.uniforms.uZw = u.uZw; sh.uniforms.uAs = u.uAs; sh.uniforms.uZwF = u.uZwF; sh.uniforms.uDek = u.uDek; sh.uniforms.uPak = u.uPak; sh.uniforms.uMid = u.uMid;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 aLok; attribute vec3 aTan; attribute vec3 aS; attribute vec2 aZw; uniform vec2 uZw[12]; uniform vec2 uAs; uniform vec2 uZwF; varying vec3 vLok; varying vec3 vTan; varying vec3 vSd;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLok = aLok; vTan = normalize(mat3(modelViewMatrix) * aTan); vSd = normalize(mat3(modelViewMatrix) * aS);\n' +
+      .replace('#include <common>', '#include <common>\nattribute vec3 aLok; attribute vec3 aTan; attribute vec3 aS; attribute vec2 aZw; uniform vec2 uZw[12]; uniform vec2 uAs; uniform vec2 uZwF; varying vec3 vLok; varying vec3 vTan; varying vec3 vSd; varying vec3 vHp;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLok = aLok; vHp = position; vTan = normalize(mat3(modelViewMatrix) * aTan); vSd = normalize(mat3(modelViewMatrix) * aS);\n' +
         'float zF = fract(aZw.x); int zI = int(floor(aZw.x)); int zJ = zI == 11 ? 0 : zI + 1;\n' +
         'vec2 zO = mix(uZw[zI], uZw[zJ], zF);\n' +
         'float zA = mix(zO.x, zO.y, min(aZw.y, 1.0))*aZw.y + uZwF.y*aZw.y*sin(uZwF.x*6.0 + aZw.x*2.1 + aZw.y*8.0)*0.010;\n' +
         'vec2 zR = position.xz - uAs; zR /= max(length(zR), 0.02);\n' +
         'transformed.x += zR.y*zA + zR.x*abs(zA)*0.30; transformed.z += -zR.x*zA + zR.y*abs(zA)*0.30; transformed.y += zA*zA*0.9;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLok; varying vec3 vTan; varying vec3 vSd; uniform sampler2D tA; uniform sampler2D tB; uniform float uDek; uniform float uPak;\n')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLok; varying vec3 vTan; varying vec3 vSd; uniform sampler2D tA; uniform sampler2D tB; uniform float uDek; uniform float uPak; varying vec3 vHp; uniform vec3 uMid;\n' +
+        'float ogH(float x){ return fract(sin(x*12.9898)*43758.5453); }\n' +
+        'float ogR(float x){ float i = floor(x), f = fract(x); return mix(ogH(i), ogH(i + 1.0), f*f*(3.0 - 2.0*f)); }\n')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' +
         'vec4 hA0 = texture2D(tA, vLok.xy), hB0 = texture2D(tB, vLok.xy);\n' +
         'float hAl = uPak > 0.5 ? hA0.g : hA0.g*(0.5 + 0.5*smoothstep(0.0, 0.025, 1.0 - vLok.y)), hGr = hA0.r, hDz = hA0.b;\n' +
         'if(vLok.z > 0.5){ hAl = 1.0; hGr = uPak > 0.5 ? 0.20 : 0.34; hDz = 0.3; }\n' +
+        'float hOg = 1.0;\n' +
+        /* ondergrond van een gekocht kapsel: streepjes die achter op het hoofd samenkomen, zodat een groter gat ook haar lijkt */
+        'if(vLok.z > 0.5 && uPak > 0.5){ vec3 q = vHp - uMid; float qh = atan(q.x, q.y*0.91 + q.z*0.41), qw = fwidth(qh);\n' +
+        '  float s1 = mix(ogR(qh*70.0 + 300.0), 0.5, smoothstep(0.4, 1.2, qw*70.0)), s2 = mix(ogR(qh*190.0 + 900.0), 0.5, smoothstep(0.4, 1.2, qw*190.0));\n' +
+        '  hOg = s1*0.45 + s2*0.55; hGr = 0.10 + 0.24*hOg; }\n' +
         'float hAw = fwidth(hAl);\n' +
         'diffuseColor.a = clamp((hAl - uDek)/max(hAw*1.6, 0.0001) + 0.5, 0.0, 1.0);\n' +
-        'if(vLok.z > 0.5) diffuseColor.a = vLok.x;\n' +
+        'if(vLok.z > 0.5) diffuseColor.a = uPak > 0.5 ? smoothstep(0.0, 0.35, vLok.x - (1.0 - vLok.x)*hOg*0.9) : vLok.x;\n' +
         'if(diffuseColor.a < 0.02) discard;\n' +
         'float hSh = pow(clamp(hGr*2.0, 0.0, 1.0), 1.45);\n' +
         'float hDp = mix(0.50, 1.20, smoothstep(0.30, 0.70, hDz));\n' +
@@ -14003,7 +14213,7 @@ function kaartShader(mat){
         'vec3 hTint = mix(diffuseColor.rgb*2.4 + vec3(0.02), vec3(0.5), 0.06 + hLum*0.4);\n' +
         'if(vLok.z < 0.5) totalEmissiveRadiance += (hTint*hG1*0.34 + diffuseColor.rgb*hG2*0.9 + hTint*hG3*0.12)*hNl*hM*vColor.r;');
   };
-  mat.customProgramCacheKey = function(){ return 'kapsel-kaart-1'; };
+  mat.customProgramCacheKey = function(){ return 'kapsel-kaart-2'; };
   mat.extensions = { derivatives:true };
 }
 
@@ -14133,7 +14343,8 @@ function maak(mesh, zones, stijl, opties, I){
   var boven = kiesWortels(geo, fV, zones, C.lokken, 1234, I), onder = kiesWortels(geo, fV, zones, C.onder, 77, I), haren = C.kaart ? [] : kiesWortels(geo, fV, zones, C.vezels.n, 991, I);
   var fRand = new Float32Array(fV.length); for(fi=0; fi<fV.length; fi++) fRand[fi] = fV[fi] > 0 && fV[fi] < 0.016*K.s ? fV[fi] : -1;
   if(!C.kaart) haren = haren.concat(kiesWortels(geo, fRand, zones, C.vezels.rand || 900, 555, I));
-  var S = I.huidSchil(geo, fV, 1);
+  var pakS = !!(C.kaart && C.kaart.pak), fS = fV; if(pakS) fS = fV.map(function(f){ return f > -0.5 ? f + 0.035*K.s : f; });   /* bij een gekocht kapsel ook een strook buiten de haarlijn: daar ziet de ondergrond waar het haar ophoudt */
+  var S = I.huidSchil(geo, fS, 1);
   var g = new THREE.BufferGeometry();
   var mat = new THREE.MeshStandardMaterial({ color:0x4a2e1c, roughness:0.72, metalness:0, vertexColors:true });
   if(C.kaart){
@@ -14142,7 +14353,7 @@ function maak(mesh, zones, stijl, opties, I){
     mat.blending = THREE.CustomBlending; mat.blendSrc = THREE.OneFactor; mat.blendDst = THREE.ZeroFactor; mat.blendEquationAlpha = THREE.MaxEquation; mat.blendSrcAlpha = THREE.OneFactor; mat.blendDstAlpha = THREE.OneFactor;
   }
   var zw = []; for(var zi=0; zi<12; zi++) zw.push(new THREE.Vector2());
-  var uni = { uPxH:{ value:800 }, uZw:{ value:zw }, uAs:{ value:new THREE.Vector2() }, uZwF:{ value:new THREE.Vector2() }, tA:{ value:null }, tB:{ value:null }, uDek:{ value:C.kaart && C.kaart.pak ? 0.40 : 0.30 }, uPak:{ value:C.kaart && C.kaart.pak ? 1 : 0 } }; mat.userData.uni = uni;
+  var uni = { uPxH:{ value:800 }, uZw:{ value:zw }, uAs:{ value:new THREE.Vector2() }, uMid:{ value:new THREE.Vector3() }, uZwF:{ value:new THREE.Vector2() }, tA:{ value:null }, tB:{ value:null }, uDek:{ value:C.kaart && C.kaart.pak ? 0.40 : 0.30 }, uPak:{ value:C.kaart && C.kaart.pak ? 1 : 0 } }; mat.userData.uni = uni;
   if(C.kaart){
     var laadT = function(url){ var t = new THREE.TextureLoader().load(url); t.anisotropy = 8; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; return t; };
     var at = C.kaart.pak ? pakHoofd().atlassen[pakHoofd().stijlen[C.kaart.pak].atlas] : window.__KrulAtlas;
@@ -14165,17 +14376,17 @@ function maak(mesh, zones, stijl, opties, I){
     var it = I.bouwSDF(pos, nor, idx, K, C.maxL), st;
     do { st = it.next(); if(!st.done) yield; } while(!st.done);
     var sdf = st.value, B = new Bouwer(), r = I.rnd(4242), i;
-    B.H = K; K.zwL = Math.min(0.52, C.maxL*0.6); obj.position.set(0, 0, 0); obj.scale.set(1, 1, 1); K0 = K; uni.uAs.value.set(K.x, K.z); verouderd = false;
+    B.H = K; K.zwL = Math.min(0.52, C.maxL*0.6); obj.position.set(0, 0, 0); obj.scale.set(1, 1, 1); K0 = K; uni.uAs.value.set(K.x, K.z); uni.uMid.value.set(K.x, K.top - 0.1*K.s, K.z); verouderd = false;
     /* schil op de hoofdhuid: donker, zodat er nergens huid door de lokken schijnt */
     var hp = new Float32Array(S.n*3), bn = new Float32Array(S.n*3), bf = new Float32Array(S.n);
     I.schilOpLichaam(S, geo, fV, hp, bn, bf);
     var b0 = B.P.length/3;
     for(i=0; i<S.n; i++){
-      var d = 0.0009*I_glad(0.006, 0.014, bf[i]) - 0.003*(1 - I_glad(0.003, 0.009, bf[i]));
+      var d = pakS ? 0.0010 : 0.0009*I_glad(0.006, 0.014, bf[i]) - 0.003*(1 - I_glad(0.003, 0.009, bf[i]));
       B.punt([hp[i*3]+bn[i*3]*d, hp[i*3+1]+bn[i*3+1]*d, hp[i*3+2]+bn[i*3+2]*d], [bn[i*3],bn[i*3+1],bn[i*3+2]], [0,-1,0], C.kaart ? [1,0.5,1] : [0,0.5,0.123], C.kaart && C.kaart.pak ? 0.5 : 0.74);
       if(C.kaart) B.Sd.push(1, 0, 0);
     }
-    for(i=0; i<S.index.length; i++) B.I.push(b0 + S.index[i]);
+    if(!pakS) for(i=0; i<S.index.length; i++) B.I.push(b0 + S.index[i]);
     yield;
     if(C.kaart){
       if(C.kaart.pak){
@@ -14185,20 +14396,12 @@ function maak(mesh, zones, stijl, opties, I){
         var x0b = 1e9, x1b = -1e9; for(var bi=0; bi<zones.length; bi++){ if(zones[bi] !== 0) continue; var hb = K.top - pos[bi*3+1]; if(hb < 0.035 || hb > 0.09) continue; var xb = pos[bi*3]; if(xb < x0b) x0b = xb; if(xb > x1b) x1b = xb; }
         var nSchil = B.P.length/3;
         bouwPak(B, pakD, K, C, I, sdf, (x1b - x0b)/K.s/pakD.breed);
-        /* De gekochte kaartjes dekken het hoofd zelf; een laag eronder gaf een egale band langs de haarlijn (toesteltest 2026-11-06). Alleen de twee
-           krulkapsels met gaten in de kaartjes houden hem, en dan alleen onder het haar: buiten bereik van de kaartjes vloeit hij weg. */
-        var schilNodig = stijl === 'gekocht_k4';
-        var cel = 0.02, roos = new Map(), nAl = B.P.length/3, si, sj;
-        if(schilNodig) for(si=nSchil; si<nAl; si++){ if((K.top - B.P[si*3+1])/K.s > 0.3) continue; var sl = Math.floor(B.P[si*3]/cel)+'_'+Math.floor(B.P[si*3+1]/cel)+'_'+Math.floor(B.P[si*3+2]/cel); var ga = roos.get(sl); if(ga) ga.push(si); else roos.set(sl, [si]); }
-        for(si=0; si<nSchil; si++){
-          if(!schilNodig){ B.L[si*3] = 0; continue; }
-          var hx = B.P[si*3], hy = B.P[si*3+1], hz = B.P[si*3+2], cx0 = Math.floor(hx/cel), cy0 = Math.floor(hy/cel), cz0 = Math.floor(hz/cel), dm = 1e9;
-          for(var ax=-3; ax<=3; ax++) for(var ay=-3; ay<=3; ay++) for(var az=-3; az<=3; az++){
-            var lijstS = roos.get((cx0+ax)+'_'+(cy0+ay)+'_'+(cz0+az)); if(!lijstS) continue;
-            for(sj=0; sj<lijstS.length; sj+=2){ var pj = lijstS[sj], ddx = B.P[pj*3]-hx, ddy = B.P[pj*3+1]-hy, ddz = B.P[pj*3+2]-hz, dd = ddx*ddx + ddy*ddy + ddz*ddz; if(dd < dm) dm = dd; }
-          }
-          B.L[si*3] = 1 - I_glad(0.032, 0.05, Math.sqrt(dm));
-        }
+        var wt = 0; while(!(uni.tA.value.image && uni.tA.value.image.width) && wt++ < 600) yield;
+        var rand = new Float32Array(nSchil), rL = stijl === 'gekocht_k4' ? 0.009 : 0.020;   /* zachte haarlijn; de losse kaartjes van k4 staan daar te ver uit elkaar, dus korter */
+        for(i=0; i<nSchil; i++) rand[i] = I_glad(0.002, rL, bf[i]/K.s);
+        var W = window.__kapselOndergrond === false ? new Float32Array(nSchil) : yield* ondergrond(B, nSchil, S.index, 0, K, rand, dekkingKaart(uni.tA.value.image), stijl === 'gekocht_loose' ? OG.los : OG.gat);
+        for(i=0; i<nSchil; i++) B.L[i*3] = W[i];
+        for(i=0; i<S.index.length; i+=3) if(W[S.index[i]] + W[S.index[i+1]] + W[S.index[i+2]] > 0.02) B.I.push(S.index[i], S.index[i+1], S.index[i+2]);
       }
       else for(var la=0; la<C.kaart.lagen.length; la++){
         var Lg = C.kaart.lagen[la], lijst = Lg.bron === 'onder' ? onder : boven;
@@ -28309,6 +28512,7 @@ else if(uInk.x<0.5 && uInkF<1.0) gl_FragColor.rgb=mix(linearToOutputTexel(vec4(i
     x.globalAlpha=1;
     const t=new THREE.CanvasTexture(cv); t.encoding=THREE.sRGBEncoding; t.anisotropy=Math.min(4, renderer.capabilities.getMaxAnisotropy()); _f5KrulTex=t; return t;
   }
+  function f5Buzz(){ if(haarObj && haarObj.stijl==='buzz' && haarObj.kwaliteit) haarObj.kwaliteit(typeof KWAL!=='undefined' ? KWAL.n : 2); }   // stoppels: minder lagen op een trager toestel
   function f5Afro(){
     const H=haarObj; if(!H || H.stijl!=='afro' || H.nieuw || !H.groep || !H.groep.geometry) return;
     const sg=H.groep.geometry, pos=sg.attributes.position, nor=sg.attributes.normal, idx=sg.index && sg.index.array; if(!pos || !nor || !idx) return;
@@ -28423,7 +28627,7 @@ vec3 sRelief(vec3 p, vec3 n, vec2 d, float fd){ vec3 sx=dFdx(p), sy=dFdy(p), r1=
       m.extensions={ derivatives:true }; m.needsUpdate=true; }
     grp.__f5=true;
   }
-  const _f5T={ snor:0, afro:0, bril:0, stof:0 }, _f5Delen=[['snor',()=>f5Snor()],['afro',()=>f5Afro()],['bril',()=>f5Bril()],['stof',()=>f5Stof()]];   // langste stap per onderdeel (ms), voor de meting
+  const _f5T={ snor:0, afro:0, buzz:0, bril:0, stof:0 }, _f5Delen=[['snor',()=>f5Snor()],['afro',()=>f5Afro()],['buzz',()=>f5Buzz()],['bril',()=>f5Bril()],['stof',()=>f5Stof()]];   // langste stap per onderdeel (ms), voor de meting
   function f5Stap(cam){
     if(!haarFijnAan()) return;
     f5AlphaVul();
@@ -29222,7 +29426,7 @@ vec3 sRelief(vec3 p, vec3 n, vec2 d, float fd){ vec3 sx=dFdx(p), sy=dFdy(p), r1=
   function uiterlijkTag(){   // voor de vingerafdruk van het startbeeld; '?' = gekozen maar nog niet opgebouwd
     if(!LICHAAM_GEN || typeof LichaamHaar==="undefined") return '';
     const U=uiterlijkKeuze();
-    return (U.haar.aan ? 'h'+(U.haar.stijl==='013' ? '' : U.haar.stijl)+U.haar.kleur+(haarObj && !haarObj.nieuw && haarObj.stijl===U.haar.stijl ? '' : '?') : '')+(U.bril.aan ? 'b'+(brilObj ? '' : '?') : '')+(U.horloge.aan ? 'w'+(horlogeObj ? '' : '?') : '')+(U.snor.aan ? 's'+U.snor.stijl+(snorObj ? '' : '?') : '')+(U.ring.aan ? 'r'+(ringObj ? '' : '?') : '')+'o'+U.ogen.kleur+(oogObj ? '' : '?')+(U.lijfhaar ? 'l'+U.lijfhaar+U.haar.kleur : '');
+    return (U.haar.aan ? 'h'+(U.haar.stijl==='013' ? '' : U.haar.stijl==='buzz' ? 'buzz2' : U.haar.stijl)+U.haar.kleur+(haarObj && !haarObj.nieuw && haarObj.stijl===U.haar.stijl ? '' : '?') : '')+(U.bril.aan ? 'b'+(brilObj ? '' : '?') : '')+(U.horloge.aan ? 'w'+(horlogeObj ? '' : '?') : '')+(U.snor.aan ? 's'+U.snor.stijl+(snorObj ? '' : '?') : '')+(U.ring.aan ? 'r'+(ringObj ? '' : '?') : '')+'o'+U.ogen.kleur+(oogObj ? '' : '?')+(U.lijfhaar ? 'l'+U.lijfhaar+U.haar.kleur : '');
   }
   window.__tatties3DUiterlijk=function(){ if(!LICHAAM_GEN || !inited) return false; uiterlijkBouw(); return true; };
   window.__tattiesHaarDbg={ haar:()=>haarObj, bril:()=>brilObj, horloge:()=>horlogeObj, bouw:uiterlijkBouw, bezig:()=>uiterlijkBezig, tag:uiterlijkTag,
