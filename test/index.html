@@ -3577,7 +3577,7 @@ html.kkaan #prive-banner{display:none!important}   /* viel over de titel van de 
 .kk-kleur-input{position:absolute;inset:0;width:48px;height:48px;opacity:0;border:0;padding:0;margin:0;border-radius:50%;cursor:pointer;-webkit-appearance:none;appearance:none}
 /* toesteltest 2026-11-02: elk tabblad even hoog (de hoogte van Haar en Gezicht), de inhoud scrolt (Accessoires met horloge = drie groepen) */
 html.kleedkamer-aan .kk-kleuren{gap:10px}   /* zes bolletjes (vijf kleuren + eigen) op een rij bij 375 px: 6 x 48 + 5 x 10 = 338 */
-html.kleedkamer-aan .kk-inhoud{height:188px;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+html.kleedkamer-aan .kk-inhoud{box-sizing:border-box;height:196px;padding:4px;margin:-4px;min-height:0;/* 4 px lucht: de ring om een gekozen bolletje werd afgeknipt */overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 </style>
 <style id="gen-knoppen">
 #gen-beeld{width:40px;height:40px;min-width:0;min-height:0;border:2px solid var(--accent);background:var(--kaart);color:var(--tekst)}
@@ -19610,7 +19610,7 @@ const LichaamAccessoires = (function(){
     piloot: { x: 0.0335, y: 1.5435, draad: 0.00085, kleur: GOUD, metaal: 1, ruw: 0.2, glas: '#3a2a1c', dekking: 0.8, brug: [[0.0075, 0.0125], [0.0075, 0.0045]],
       vorm: h => { const c = Math.cos(h), s = Math.sin(h); return [0.0265 * Math.sign(c) * Math.pow(Math.abs(c), 0.9) + (s < 0 ? 0.0036 * s * s : 0) + 0.0015 * s, s > 0 ? 0.0165 * Math.pow(s, 0.8) : 0.0265 * -Math.pow(-s, 0.95)]; } },
     rond: { x: 0.0325, y: 1.5435, draad: 0.0009, kleur: '#d9dbde', metaal: 1, ruw: 0.22, glas: '#8c4a1e', dekking: 0.6, brug: [[0.0095, 0.004]], vorm: h => [0.0232 * Math.cos(h), 0.0232 * Math.sin(h)] },
-    hart: { x: 0.0345, y: 1.5435, draad: 0.0021, kleur: '#b3261e', metaal: 0, ruw: 0.28, glas: '#5a0f14', dekking: 0.72, brug: [[0.0045, 0.0105]],
+    hart: { x: 0.0345, y: 1.5470, vlak: true, draad: 0.0021, kleur: '#b3261e', metaal: 0, ruw: 0.28, glas: '#5a0f14', dekking: 0.72, brug: [[0.0045, 0.0105]],
       vorm: h => { const s = Math.sin(h), c = Math.cos(h); return [0.0275 * s * s * s, 0.0017 * (13 * c - 5 * Math.cos(2 * h) - 2 * Math.cos(3 * h) - Math.cos(4 * h)) - 0.0005]; } } };
   const HEL = 0.18;   // de ankers op dit hoofd staan ~11 graden schuiner dan in de bron: zonder helling loopt het pootje naar achter omhoog
   const brilZ = x => 0.1535 - 2.5 * x * x;   // het montuur staat licht om het gezicht
@@ -19619,7 +19619,8 @@ const LichaamAccessoires = (function(){
     for(const s of [1, -1]){
       const rand = [], P3 = (x, y) => V(s * (S.x + x), S.y + y, brilZ(S.x + x)); for(let i = 0; i < n; i++){ const v = S.vorm(i / n * Math.PI * 2); rand.push(P3(v[0], v[1])); }
       buis(M, rand, S.draad, 8, true);
-      const a = G.n, ringen = 6; for(let r = 0; r <= ringen; r++) for(let i = 0; i < n; i++){ const v = S.vorm(i / n * Math.PI * 2), f = r / ringen, p = P3(v[0] * f, v[1] * f); p.z += 0.0015 * (1 - f * f); G.punt(p); } G.raster(a, ringen + 1, n, true);
+      const a = G.n, ringen = 6; for(let r = 0; r <= ringen; r++) for(let i = 0; i < n; i++){ const v = S.vorm(i / n * Math.PI * 2), f = r / ringen, p = P3(v[0] * f, v[1] * f); if(!S.vlak) p.z += 0.0015 * (1 - f * f);   /* hart: bol glas gaf een vouw van de punt naar het midden */
+         G.punt(p); } G.raster(a, ringen + 1, n, true);
       /* pootje: scharnier aan de buitenrand, recht naar achter, dan de knik omlaag achter het oor */
       let bx = 0, by = 0; for(let i = 0; i < n; i++){ const v = S.vorm(i / n * Math.PI * 2); if(v[0] > bx && v[1] > 0.002){ bx = v[0]; by = v[1]; } }
       const yA = S.y + Math.max(by, 0.007), dik = S.metaal ? 0.001 : 0.0017, hoog = S.metaal ? 0.001 : 0.0029, x0 = S.x + bx, pt = [V(s * x0, S.y + by, brilZ(x0))], xA = Math.max(0.0665, x0 + 0.002);
@@ -19629,7 +19630,8 @@ const LichaamAccessoires = (function(){
       if(S.metaal){ const nz = [], x = S.x - 0.0245; for(let i = 0; i <= 6; i++) nz.push(V(s * (x - 0.002 * Math.sin(i / 6 * Math.PI)), S.y - 0.002 - 0.008 * i / 6, brilZ(x) - 0.0045 * Math.sin(i / 6 * Math.PI))); buis(M, nz, 0.0006, 6, false); }
     }
     for(const [hw, hy] of S.brug){ /* van rand tot rand op hoogte hy, licht gebogen */
-      let xr = 0; { let best = 9; for(let i = 0; i < n; i++){ const v = S.vorm(i / n * Math.PI * 2); const d = Math.abs(v[1] - hy) + (v[0] > 0 ? 1 : 0); if(d < best){ best = d; xr = v[0]; } } }
+      /* de binnenste rand op die hoogte: bij het hart ligt ook de inkeping bovenin daar, en de brug liep dan over het glas door */
+      let xr = 0; for(let i = 0; i < n; i++){ const a = S.vorm(i / n * Math.PI * 2), b = S.vorm((i + 1) / n * Math.PI * 2); if((a[1] - hy) * (b[1] - hy) <= 0 && a[1] !== b[1]) xr = Math.min(xr, a[0] + (b[0] - a[0]) * (hy - a[1]) / (b[1] - a[1])); }
       const w = S.x + xr, pt = []; for(let i = 0; i <= 12; i++){ const f = i / 6 - 1; pt.push(V(w * f, S.y + hy + 0.002 * (1 - f * f), brilZ(w * f) + 0.001 * (1 - f * f))); } buis(M, pt, S.draad * 1.05, 8, false); }
     const nM = M.n, pos = new Float32Array(M.P.concat(G.P)), index = new Uint16Array(M.I.concat(G.I.map(i => i + nM)));
     return { zak: 2 * (S.metaal ? 0.001 : 0.0029) + 0.004, n: pos.length / 3, pos, index, anker: D.anker, basis: D.basis, groepen: [{ start: 0, aantal: M.I.length, glas: false }, { start: M.I.length, aantal: G.I.length, glas: true }] };
