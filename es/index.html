@@ -382,7 +382,7 @@
     if(window.__androidDev){ window.__androidLaatste={email:email,tester:tst.checked,taal:taal}; setTimeout(klaar,200); return; }
     fetch('https://uhrbvwwiovefrpscgweo.supabase.co/rest/v1/android_wachtlijst',{method:'POST',
       headers:{'apikey':'sb_publishable_oR3igYlqHgrgsa2QdaewqQ_-GCrDzNQ','Content-Type':'application/json','Prefer':'return=minimal'},
-      body:JSON.stringify((function(){var o={email:email,tester:!!tst.checked,taal:taal},b=window.__tattiesBron&&window.__tattiesBron.bron();if(b){o.bron=b;window.__tattiesBron.tel('android');}return o;})())})
+      body:JSON.stringify((function(){var o={email:email,tester:!!tst.checked,taal:taal},T=window.__tattiesBron,b=T&&T.bron();if(b)o.bron=b;if(T)T.tel('android');return o;})())})
     .then(function(r){ if(r.ok) klaar(); else { knop.disabled=false; zeg('Algo salió mal. Inténtalo más tarde o escribe a hello@tatties.app.',false); } })
     .catch(function(){ knop.disabled=false; zeg('Sin conexión. Inténtalo de nuevo.',false); });
   });
@@ -394,8 +394,8 @@
   var PT='129390911';
   function bron(){ try{ var b=JSON.parse(localStorage.getItem('tatties-bron')||'null');
     if(b&&/^(tiktok|instagram|reddit)$/.test(b.bron)&&Date.now()-b.tijd<30*864e5) return b.bron; }catch(e){} return null; }
-  function tel(soort){ var b=bron(); if(!b) return;
-    if(soort==='bezoek'){ try{ /* de browser in Instagram laadt de pagina soms twee keer: zelfde kanaal binnen 10 s = een bezoek */
+  function tel(soort){ var b=bron()||'overig'; if(navigator.webdriver&&!window.__bronDev) return;
+    if(soort==='bezoek'&&b!=='overig'){ try{ /* de browser in Instagram laadt de pagina soms twee keer: zelfde kanaal binnen 10 s = een bezoek */
       var v=JSON.parse(localStorage.getItem('tatties-bron-tel')||'null'); if(v&&v.bron===b&&Date.now()-v.tijd<1e4) return;
       localStorage.setItem('tatties-bron-tel',JSON.stringify({bron:b,tijd:Date.now()})); }catch(e){} }
     if(window.__bronDev){ window.__bronLaatste={bron:b,soort:soort}; return; }
@@ -403,7 +403,11 @@
       headers:{'apikey':'sb_publishable_oR3igYlqHgrgsa2QdaewqQ_-GCrDzNQ','Content-Type':'application/json','Prefer':'return=minimal'},
       body:JSON.stringify({bron:b,soort:soort})}).catch(function(){}); }catch(e){} }
   window.__tattiesBron={bron:bron,tel:tel};
-  if(window.__bronNu) tel('bezoek');
+  function vers(){ try{ var n=performance.getEntriesByType('navigation')[0]; if(n&&n.type!=='navigate') return false;   /* herladen of terug */
+      if(window.__naarEs) return false;                                             /* de Spaanse pagina telt */
+      if(document.referrer.indexOf(location.origin)!==0) return true;
+      return document.referrer===location.origin+'/'&&location.pathname.indexOf('/es/')===0&&!localStorage.getItem('tatties-site-taal'); }catch(e){ return false; } }
+  if(window.__bronNu||(!bron()&&vers())) tel('bezoek');
   var b=bron();
   if(b&&PT) document.querySelectorAll('a[href^="https://apps.apple.com/app/id6819068062"]').forEach(function(a){
     a.href='https://apps.apple.com/app/apple-store/id6819068062?pt='+PT+'&ct='+b+'&mt=8'; });
