@@ -26987,7 +26987,8 @@ float schZacht(sampler2D m, vec2 g, float b, float r, vec4 c){ return mix(1.0, g
      Alleen met de beloning 'fotomodus' (proef), ingelogd, met het nieuwe lichaam en niet bij het model van een vriend. */
   const ECHT={ W:848, H:1264, FOV:30, marge:1.09, voet:0.075 };   // de maat die het beeldmodel zelf teruggeeft (2:3)
   let echtNr=0, echtUit=null, echtBezig=false;
-  function echtMag(){ return !!(LICHAAM_GEN && !vk && typeof sb!=='undefined' && sb && heeftBeloning('fotomodus')); }
+  const ECHT_AAN=false;   // keuze eigenaar 2026-12-24: voorlopig uit voor iedereen; true = weer aan (tests: window.__echtAan=true)
+  function echtMag(){ return !!((ECHT_AAN || window.__echtAan===true) && LICHAAM_GEN && !vk && typeof sb!=='undefined' && sb && heeftBeloning('fotomodus')); }
   // null = kan; anders de tekstsleutel van wat er nog moet gebeuren (zonder ondergoed gaat er niets naar buiten)
   function echtNee(){
     if(herstelLoopt || !hersteldOoit) return 'toast.film_wacht';
