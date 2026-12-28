@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://tatties.app/</loc><lastmod>2026-10-30</lastmod></url>
-  <url><loc>https://tatties.app/terms.html</loc><lastmod>2026-10-29</lastmod></url>
-  <url><loc>https://tatties.app/privacy.html</loc><lastmod>2026-11-02</lastmod></url>
+  <url><loc>https://tatties.app/</loc><lastmod>2026-12-23</lastmod></url>
+  <url><loc>https://tatties.app/terms.html</loc><lastmod>2026-11-12</lastmod></url>
+  <url><loc>https://tatties.app/privacy.html</loc><lastmod>2026-12-24</lastmod></url>
   <url><loc>https://tatties.app/delete-account.html</loc><lastmod>2026-10-29</lastmod></url>
-  <url><loc>https://tatties.app/guides/</loc><lastmod>2026-11-02</lastmod></url>
+  <url><loc>https://tatties.app/guides/</loc><lastmod>2026-12-28</lastmod></url>
   <url><loc>https://tatties.app/guides/tattoo-placement-and-size/</loc><lastmod>2026-11-02</lastmod></url>
-  <url><loc>https://tatties.app/es/</loc><lastmod>2026-11-06</lastmod></url>
-  <url><loc>https://tatties.app/es/privacy.html</loc><lastmod>2026-11-06</lastmod></url>
-  <url><loc>https://tatties.app/es/terms.html</loc><lastmod>2026-11-06</lastmod></url>
+  <url><loc>https://tatties.app/es/</loc><lastmod>2026-12-23</lastmod></url>
+  <url><loc>https://tatties.app/es/privacy.html</loc><lastmod>2026-12-24</lastmod></url>
+  <url><loc>https://tatties.app/es/terms.html</loc><lastmod>2026-11-12</lastmod></url>
+  <url><loc>https://tatties.app/guides/plan-a-tattoo-sleeve/</loc><lastmod>2026-12-28</lastmod></url>
 </urlset>
