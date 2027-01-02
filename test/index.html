@@ -25318,7 +25318,7 @@ async function verwijderVoorbeelden() {
   const BOXER_BULT_H=0.003;   // vrouwelijk lichaam: in het kruis aan de voorkant de stof op 3 mm boven de huid (keuze eigenaar, geen bult)
   function boxerVrouw(){ let v=1; try{ v=+LichaamMotor.lichaamNu().vorm; }catch(e){} return Math.max(0, Math.min(1, (0.7-v)/0.5)); }
   /* logo's: maat in meters; been: hoog = onderkant boven de pijp, voor = hoek (rad) van opzij naar voren; kont: onder = afstand van de bovenrand van de boxer tot de bovenkant van het logo */
-  const BOXER_LOGO={ been:{ breed:0.14, hoog:0.02, voor:0.3 }, kont:{ breed:0.15, onder:0.045 }, band:{ tegel:0.16, hoog:0.022, marge:0.002, zij:0.12 }, los:0.004 };   // los = afstand logo tot de stof (naden steken anders door het logo heen)   // band: tegel = breedte van een 'Tatties', hoog/marge = het lint onder de bovenrand
+  const BOXER_LOGO={ been:{ breed:0.14, hoog:0.02, voor:0.3 }, kont:{ breed:0.15, onder:0.045 }, band:{ tegel:0.16, hoog:0.022, marge:0.002, zij:0.12 } };   // band: tegel = breedte van een 'Tatties', hoog/marge = het lint onder de bovenrand
   let boxerLogoCanvas=null;
   function boxerLogoBeelden(){ return boxerLogoCanvas; }
   function laadBoxerLogos(){   // data-URL's uit <script id="boxer-logos"> -> canvas met een doorzichtige rand (ClampToEdge blijft leeg)
@@ -25334,6 +25334,29 @@ async function verwijderVoorbeelden() {
     const font=(document.fonts && document.fonts.load) ? document.fonts.load("112px 'Ultra'").catch(()=>{}) : Promise.resolve();
     return Promise.all([een(L.hart), een(L.logo), font]).then(([hart, logo])=>{ if(hart && logo) boxerLogoCanvas={ hart, logo, band:band() }; });
   }
+  /* LOGO-STOF (apply_logo_stof.py): de stof tekent zelf haar logo's. Per logo: midden c, assen R en U, richting d (waar het naar kijkt), maat w x h, diep (hoe ver
+     achter het midden nog inkt) en krom (booglengte over de stof: a + krom*a^3). De inkt komt voor de lampen in de kleur van de stof, dus weefsel, plooien, AO en
+     schaduw lopen er vanzelf doorheen; waar draden elkaar kruisen schemert de stof er iets doorheen (`draad`). Geen eigen mesh: niets dat uitsteekt of knippert. */
+  const LOGO_INKT={ dek:0.97, draad:0.10, weef:2600 };   // weef = weefSchaal in haar_fijn.js
+  function logoTex(c){ if(c.__tex) return c.__tex; const t=new THREE.CanvasTexture(c); t.anisotropy=8; t.premultiplyAlpha=true; t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping; return c.__tex=t; }   // een keer per plaatje; de shader rekent sRGB zelf om
+  function logoShader(mat, L){   // L = lijst logo's; de waarden mogen later veranderen (generator), het aantal niet
+    const n=L.length; if(!n) return; const vorig=mat.onBeforeCompile, sleutel=mat.customProgramCacheKey, B=[...new Set(L.map(l=>l.beeld))], rij=f=>({ get value(){ return L.map(f); } });
+    mat.onBeforeCompile=sh=>{ if(vorig) vorig(sh); const U=sh.uniforms; B.forEach((b,i)=>{ U['uLgT'+i]={ value:logoTex(b) }; });
+      U.uLgC=rij(l=>l.vC); U.uLgR=rij(l=>l.vR); U.uLgU=rij(l=>l.vU); U.uLgD=rij(l=>l.vD); U.uLgM=rij(l=>l.vM); U.uLgI={ value:new THREE.Vector3(LOGO_INKT.dek, LOGO_INKT.draad, LOGO_INKT.weef) };
+      sh.vertexShader=sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLgP, vLgN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLgP=position; vLgN=normal;');
+      sh.fragmentShader=sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vLgP, vLgN; ${B.map((b,i)=>'uniform sampler2D uLgT'+i+';').join(' ')}
+uniform vec3 uLgC[${n}], uLgR[${n}], uLgU[${n}], uLgD[${n}], uLgI; uniform vec4 uLgM[${n}];
+vec2 lgUv(vec3 q, vec3 R, vec3 U, vec4 M){ float a=dot(q,R); return vec2(a*(1.0+M.w*a*a)*M.x, dot(q,U)*M.y)+0.5; }
+void lgInkt(inout vec3 k, vec4 t, vec3 q, vec3 D, float diep, vec3 nn, float draad){   // t: kleur al maal dekking
+  float m=smoothstep(-0.35, -0.15, dot(nn,D))*smoothstep(-diep, 0.01-diep, dot(q,D)), a=t.a*m*draad; if(a<0.002) return;
+  k=mix(k, sRGBToLinear(vec4(min(t.rgb/max(t.a,0.004), 1.0), 1.0)).rgb, a); }`)
+        .replace('#include <color_fragment>', `{ vec3 nn=normalize(vLgN), q=vLgP*uLgI.z; float zicht=1.0-smoothstep(0.3, 1.0, length(fwidth(q))*0.5), draad=uLgI.x-uLgI.y*(0.5-zicht*0.25*(sin(q.x)*sin(q.y)+sin(q.z)*sin(q.y*1.07)));
+${L.map((l,i)=>`  q=vLgP-uLgC[${i}]; lgInkt(diffuseColor.rgb, texture2D(uLgT${B.indexOf(l.beeld)}, lgUv(q, uLgR[${i}], uLgU[${i}], uLgM[${i}])), q, uLgD[${i}], uLgM[${i}].z, nn, draad);`).join('\n')}
+}
+#include <color_fragment>`); };
+    mat.customProgramCacheKey=()=>(sleutel ? sleutel.call(mat) : '')+':logo'+L.map(l=>B.indexOf(l.beeld)).join('');
+    mat.extensions=Object.assign(mat.extensions||{}, { derivatives:true }); }
   const BOXER_MIN_H=0.0025, SLIP_MIN_H=0.006, BIKINI_MIN_H=0.006;   // de stof nooit dichter dan zo veel bij haar ankerpunt op de huid (plus BOXER_OFF langs de stofnormaal); de strakke slip meer, de heup prikte erdoor
   const BOXER_OFF=0.002;   // 2 mm extra langs de normaal: in MakeHuman ligt de stof ~3 mm boven de huid, op andere vormen soms minder
   function bouwBoxer(D){
@@ -25401,10 +25424,9 @@ async function verwijderVoorbeelden() {
     g2.setAttribute('position',new THREE.BufferAttribute(bP,3)); g2.setAttribute('normal',new THREE.BufferAttribute(bN,3));
     const bmat=new THREE.MeshStandardMaterial({color:slip ? kleur.clone().multiplyScalar(0.8) : bikini ? kleur.clone() : new THREE.Color(0xffffff), roughness:donker ? 0.8 : 0.45, metalness:0.0, side:THREE.FrontSide, polygonOffset:true, polygonOffsetUnits:-2, ...stofStencil()});   // witte elastiek (eigenaar); slip: iets donkerder groen
     const m2=new THREE.Mesh(g2,bmat); m2.renderOrder=2; m2.userData.band=true; grp.add(m2);
-    /* Lint met 'Tatties' vooraan in het midden van de elastiek (keuze eigenaar 2026-10-08; eerst rondom): een eigen glad lint over de band,
-       per hoekvak de bovenkant van de band (hoogste punt aan de buitenkant) en de buitenste straal + 2 mm; de tekst staat op een
-       doorzichtige textuur, u = booglengte vanaf midden voor / tegelbreedte; buiten het woord doorzichtig (ClampToEdge). */
-    const BV=96, BB=BOXER_LOGO.band, rP=new Float32Array((BV+1)*2*3), rN=new Float32Array((BV+1)*2*3), rUV=new Float32Array((BV+1)*2*2), rUV2=new Float32Array((BV+1)*2*2);
+    /* 'Tatties' op de elastiek (keuze eigenaar 2026-10-08): per hoekvak rond het lichaam de bovenkant en de buitenste straal van de band; daaruit de plek,
+       richting en helling van de twee woorden (bandPlek). De inkt zelf zit in de stof (LOGO-STOF). */
+    const BV=96, BB=BOXER_LOGO.band, rP=new Float32Array((BV+1)*3), cum=new Float32Array(BV+1); let rT=null;
     function ringBereken(){
       let cx=0, cz=0; const nb=bP.length/3; for(let i=0;i<bP.length;i+=3){ cx+=bP[i]; cz+=bP[i+2]; } cx/=nb||1; cz/=nb||1;
       /* bovenrand en straal uit alle stof (band en stof: vooraan hoort de band in het origineel bij het voorpand), buitenkant */
@@ -25417,38 +25439,20 @@ async function verwijderVoorbeelden() {
         if(a>-Infinity){ top[k]=a; rad[k]=rad[(k+BV-1)%BV]; } else if(b>-Infinity){ top[k]=b; rad[k]=rad[(k+1)%BV]; } }
       for(let n=0;n<2;n++){ const t2=top.slice(), r2=rad.slice();
         for(let k=0;k<BV;k++){ const a=(k+BV-1)%BV, b=(k+1)%BV; top[k]=(t2[a]+t2[k]+t2[b])/3; rad[k]=Math.max(r2[a],r2[k],r2[b]); } }   // straal: buren-maximum, nooit in de stof
-      let lang=0; const cum=new Float32Array(BV+1);
-      for(let k=0;k<=BV;k++){ const kk=k%BV, h=-Math.PI+(k+0.5)/BV*2*Math.PI, r=rad[kk]+0.002, x=cx+Math.sin(h)*r, z=cz+Math.cos(h)*r;
-        const yt=top[kk]-BB.marge, yo=yt-BB.hoog;
-        rP.set([x,yo,z, x,yt,z], k*6); rN.set([Math.sin(h),0,Math.cos(h), Math.sin(h),0,Math.cos(h)], k*6);
-        if(k){ lang+=Math.hypot(x-rP[(k-1)*6], z-rP[(k-1)*6+2]); } cum[k]=lang; }
-      /* twee woorden, links en rechts van midden voor (keuze eigenaar 2026-10-08: in het midden zitten het labeltje en de knik van de
-         band, daar vervormde de tekst); afstand tot het midden = BB.zij x de omtrek; de rest van de band blijft leeg */
-      const voor=cum[BV>>1], D=BB.zij*lang;
-      for(let k=0;k<=BV;k++){ const s=cum[k]-voor, u1=(s-D)/BB.tegel+0.5, u2=(s+D)/BB.tegel+0.5; rUV.set([u1,0, u1,1], k*4); rUV2.set([u2,0, u2,1], k*4); }
-    }
-    let ringGeo=null, ringGeo2=null;
-    if(!slip && !bikini && boxerLogoBeelden() && boxerLogoBeelden().band){
-      ringBereken(); ringGeo=new THREE.BufferGeometry();
-      ringGeo.setAttribute('position',new THREE.BufferAttribute(rP,3)); ringGeo.setAttribute('normal',new THREE.BufferAttribute(rN,3));
-      ringGeo.setAttribute('uv',new THREE.BufferAttribute(rUV,2));
-      const ri=[]; for(let k=0;k<BV;k++){ const a=k*2, b=k*2+2; ri.push(a,b,b+1, a,b+1,a+1); } ringGeo.setIndex(ri);
-      const tx=new THREE.CanvasTexture(boxerLogoBeelden().band); tx.encoding=THREE.sRGBEncoding; tx.anisotropy=8;
-      tx.wrapS=tx.wrapT=THREE.ClampToEdgeWrapping;   // buiten het woord doorzichtig
-      const rm=new THREE.Mesh(ringGeo, new THREE.MeshStandardMaterial({map:tx, transparent:true, depthWrite:false, roughness:0.5, metalness:0,
-        side:THREE.FrontSide, polygonOffset:true, polygonOffsetFactor:-11}));
-      rm.renderOrder=3; rm.userData.logo='band'; grp.add(rm);
-      ringGeo2=new THREE.BufferGeometry();   // tweede woord: zelfde lint, andere uv
-      ringGeo2.setAttribute('position',ringGeo.attributes.position); ringGeo2.setAttribute('normal',ringGeo.attributes.normal);
-      ringGeo2.setAttribute('uv',new THREE.BufferAttribute(rUV2,2)); ringGeo2.setIndex(ringGeo.index);
-      const rm2=new THREE.Mesh(ringGeo2, rm.material); rm2.renderOrder=3; rm2.userData.logo='band'; grp.add(rm2); }
-    function ringVolg(){ if(!ringGeo) return; ringBereken(); for(const nm of ['position','normal','uv']) ringGeo.attributes[nm].needsUpdate=true; ringGeo.computeBoundingSphere();
-      if(ringGeo2){ ringGeo2.attributes.uv.needsUpdate=true; ringGeo2.computeBoundingSphere(); } }
-    /* Logo's op de stof (keuze eigenaar 2026-10-08): hart met dolk aan de buitenkant van elke pijp, het hele logo op de kont.
-       Recht geprojecteerd vanuit richting d op de stofdriehoeken die ernaar kijken; berekend uit de huidige stof, dus ze volgen
-       elk lichaam en de generator (stickerVolg in cloVolg). Plaatjes: <script id="boxer-logos"> (apply_boxer.py). */
+      let lang=0;
+      for(let k=0;k<=BV;k++){ const kk=k%BV, h=-Math.PI+(k+0.5)/BV*2*Math.PI, x=cx+Math.sin(h)*rad[kk], z=cz+Math.cos(h)*rad[kk];
+        rP.set([x,top[kk]-BB.marge-BB.hoog/2,z], k*3); if(k) lang+=Math.hypot(x-rP[k*3-3], z-rP[k*3-1]); cum[k]=lang; }
+      rT=lang; }
+    function bandPlek(st){   // links of rechts van midden voor, op BB.zij x de omtrek (in het midden zitten het labeltje en de knik van de band)
+      const op=s=>{ let k=1; while(k<BV && cum[k]<s) k++; const t=(s-cum[k-1])/((cum[k]-cum[k-1])||1); return [0,1,2].map(q=>rP[k*3-3+q]+(rP[k*3+q]-rP[k*3-3+q])*t); };
+      const m=cum[BV>>1]+st.zij*BB.zij*rT, a=op(m-0.03), b=op(m+0.03), c=op(m), R=b.map((v,i)=>v-a[i]), l=Math.hypot(...R)||1; for(let i=0;i<3;i++) R[i]/=l;
+      const p=Math.hypot(R[0],R[2])||1, d=[-R[2]/p, 0, R[0]/p]; st.d=d; st.R=R; st.U=[d[1]*R[2]-d[2]*R[1], d[2]*R[0]-d[0]*R[2], d[0]*R[1]-d[1]*R[0]];
+      st.c=c; st.y=c[1]; return true; }
+    /* Logo's (keuze eigenaar 2026-10-08): hart met dolk aan de buitenkant van elke pijp, het hele logo op de kont; slip en bikini's het woord. Recht geprojecteerd
+       vanuit richting d; plek en booglengte uit de stof van nu, dus ze volgen elk lichaam en de generator (logoVolg in cloVolg). Plaatjes: <script id="boxer-logos">. */
     const stickers=[];
-    const zetSticker=(st)=>{   // midden en assen uit de huidige stof, dan per gekozen driehoek positie + uv
+    const zetSticker=(st)=>{   // midden en assen uit de huidige stof
+      if(st.soort==='band') return bandPlek(st);
       const d=st.d;
       let best=-Infinity, cx=0, cy=0, cz=0;
       for(const [P] of STOF) for(let i=0;i<P.length;i+=3){ const x=P[i], y=P[i+1], z=P[i+2];
@@ -25460,26 +25464,15 @@ async function verwijderVoorbeelden() {
       const ux=-d[1]*d[0], uy=1-d[1]*d[1], uz=-d[1]*d[2], ul=Math.hypot(ux,uy,uz)||1, U=[ux/ul,uy/ul,uz/ul];
       const R=[U[1]*d[2]-U[2]*d[1], U[2]*d[0]-U[0]*d[2], U[0]*d[1]-U[1]*d[0]];   // up x d = rechts voor wie ernaar kijkt
       st.c=[cx,cy,cz]; st.U=U; st.R=R; return true; };
-    const kiesTri=(st)=>{ const T=[]; const d=st.d;
-      for(let b=0;b<2;b++){ const [sP,sN]=STOF[b]; for(let t=0;t<sP.length/9;t++){ const o=t*9;
-        const mx=(sP[o]+sP[o+3]+sP[o+6])/3, my=(sP[o+1]+sP[o+4]+sP[o+7])/3, mz=(sP[o+2]+sP[o+5]+sP[o+8])/3;
-        const nx=sN[o]+sN[o+3]+sN[o+6], ny=sN[o+1]+sN[o+4]+sN[o+7], nz=sN[o+2]+sN[o+5]+sN[o+8], nl=Math.hypot(nx,ny,nz)||1;
-        if((nx*d[0]+ny*d[1]+nz*d[2])/nl<-0.3 || !st.mag(mx,my,mz)) continue;   // ook schuine stukjes in naden en plooien (anders witte strepen); de binnenschil wijst verder weg
-        const px=mx-st.c[0], py=my-st.c[1], pz=mz-st.c[2];
-        if(st.diep && px*d[0]+py*d[1]+pz*d[2] < -st.diep) continue;   // niet verder dan st.diep voor het midden: het bekken ligt in wereldcoordinaten grotendeels op z < 0, dus 'z < 0.02' liet ook de bovenrand van de band aan de VOORKANT toe (gele flarden, toesteltest eigenaar 2026-10-09)
-        const u=(px*st.R[0]+py*st.R[1]+pz*st.R[2])/st.w, v=(px*st.U[0]+py*st.U[1]+pz*st.U[2])/st.h;
-        if(Math.abs(u)<0.62 && Math.abs(v)<0.62) T.push(b, t); } }
-      return T; };
-    const vulSticker=(st)=>{ const T=st.T, P=st.geo.attributes.position.array, N=st.geo.attributes.normal.array, UV=st.geo.attributes.uv.array;
-      for(let k=0;k<T.length/2;k++){ const [sP,sN]=STOF[T[k*2]], o=T[k*2+1]*9;
-        for(let j=0;j<3;j++){ const a=o+j*3, p=(k*3+j)*3, q=(k*3+j)*2;
-          const los=st.los||BOXER_LOGO.los, x=sP[a]+sN[a]*los, y=sP[a+1]+sN[a+1]*los, z=sP[a+2]+sN[a+2]*los;
-          P[p]=x; P[p+1]=y; P[p+2]=z; N[p]=sN[a]; N[p+1]=sN[a+1]; N[p+2]=sN[a+2];
-          const px=x-st.c[0], py=y-st.c[1], pz=z-st.c[2];
-          UV[q]=(px*st.R[0]+py*st.R[1]+pz*st.R[2])/st.w+0.5; UV[q+1]=(px*st.U[0]+py*st.U[1]+pz*st.U[2])/st.h+0.5; } }
-      for(const nm of ['position','normal','uv']) st.geo.attributes[nm].needsUpdate=true;
-      st.geo.computeBoundingSphere(); };
+    const krom=(st)=>{   // booglengte: de strakke lijn over de stof op deze hoogte (bovenste convexe omhulling, dus over de bilnaad heen) tegen de rechte afstand
+      const H=new Map(), d=st.d, V=0.006, half=st.w/2; for(const [P,N] of STOF) for(let i=0;i<P.length;i+=3){
+        const x=P[i]-st.c[0], y=P[i+1]-st.c[1], z=P[i+2]-st.c[2], a=x*st.R[0]+y*st.R[1]+z*st.R[2], v=x*st.U[0]+y*st.U[1]+z*st.U[2], b=x*d[0]+y*d[1]+z*d[2];
+        if(Math.abs(v)>0.014 || Math.abs(a)>half*1.1 || b<-st.diep || N[i]*d[0]+N[i+1]*d[1]+N[i+2]*d[2]<-0.1) continue; const k=Math.round(a/V), o=H.get(k); if(!o || b>o[1]) H.set(k,[a,b]); }
+      const L=[]; for(const p of [...H.values()].sort((p,q)=>p[0]-q[0])){ while(L.length>1){ const [a,b]=L[L.length-2], [c,e]=L[L.length-1]; if((c-a)*(p[1]-b)-(e-b)*(p[0]-a)>=0) L.pop(); else break; } L.push(p); }
+      if(L.length<2) return 0; let s=0; for(let i=1;i<L.length;i++) s+=Math.hypot(L[i][0]-L[i-1][0], L[i][1]-L[i-1][1]);
+      const r=L[L.length-1][0]-L[0][0], e=r/2; return r>0.02 ? Math.max(0, Math.min(0.9, s/r-1))/(e*e) : 0; };
     const hoogte=(ids)=>{ const a=Array.from(ids,v=>Q[v*3+1]).sort((p,q)=>p-q); return a[a.length>>1]; };
+    let tailleH=0;
     const bandBovenAchter=()=>{ let y=-Infinity;   // bovenrand van de stof midden achter (buitenkant: normaal naar achteren)
       for(let i=0;i<bP.length;i+=3) if(Math.abs(bP[i])<0.04 && bP[i+2]<0 && bN[i+2]<-0.5 && bP[i+1]>y) y=bP[i+1]; return y; };
     const stofBovenVoor=()=>{ let y=-Infinity; const yt=hoogte(K.rand.taille)+0.05;   // bovenrand van het broekje midden voor (bikini: de top ligt hoger, buiten yt)
@@ -25489,37 +25482,31 @@ async function verwijderVoorbeelden() {
       for(let i=0;i<sP.length;i+=3) if(Math.abs(sP[i])<0.015 && sN[i+2]>0.3 && opTop(sP[i+1],sP[i+2])){ a=Math.min(a,sP[i+1]); b=Math.max(b,sP[i+1]); }
       return a<b ? { y:(a+b)/2, h:b-a } : null; };
     function stickerPlan(){   // hoogtes per lichaam (opnieuw bij cloVolg)
-      for(const st of stickers){
+      tailleH=hoogte(K.rand.taille);
+      for(const st of stickers){ if(st.soort==='band') continue;
         if(st.soort==='been') st.y=hoogte(st.zij>0 ? K.rand.links : K.rand.rechts)+BOXER_LOGO.been.hoog+st.h/2;
-        else if(rond){ const m=topMidden(); if(m) st.y=m.y; if(m && !st.T){ st.w=Math.min(ROND_TEKST.breed, Math.max(0.16, m.h*3.4)); st.h=st.w*st.beeld.height/st.beeld.width; } }   // smalle strook tussen grote cups: kleiner woord
+        else if(rond){ const m=topMidden(); if(m) st.y=m.y; if(m && !st.klaar){ st.w=Math.min(ROND_TEKST.breed, Math.max(0.16, m.h*3.4)); st.h=st.w*st.beeld.height/st.beeld.width; } }   // smalle strook tussen grote cups: kleiner woord
         else { const yb=bikini ? stofBovenVoor() : bandBovenAchter(); st.y=(yb>-Infinity ? yb : hoogte(K.rand.taille))-KT.onder-st.h/2; } } }
-    function stickerVolg(){ stickerPlan(); for(const st of stickers) if(st.geo && zetSticker(st)) vulSticker(st); }
+    function logoVolg(){ if(!stickers.length) return; if(stickers.some(st=>st.soort==='band')) ringBereken(); stickerPlan();
+      for(const st of stickers){ if(!zetSticker(st)) continue; st.klaar=true; st.vC.fromArray(st.c); st.vR.fromArray(st.R); st.vU.fromArray(st.U); st.vD.fromArray(st.d); st.vM.set(1/st.w, 1/st.h, st.diep, krom(st)); } }
     function maakStickers(grp){
       const B=BOXER_LOGO.been, Kt=KT, beelden=slip ? (slipTekst ? { logo:slipTekst } : null) : bikini ? (bikiniTekst ? { logo:bikiniTekst } : null) : boxerLogoBeelden(); if(!beelden) return;
       const dz=Math.sin(B.voor), dx=Math.cos(B.voor);
       if(!donker) for(const zij of [1,-1]) stickers.push({ soort:'been', zij, beeld:beelden.hart, d:[zij*dx,0,dz], w:B.breed, h:B.breed*beelden.hart.height/beelden.hart.width,
-        mag:(x,y,z)=>x*zij>0.04 });
-      stickers.push({ soort:'kont', beeld:beelden.logo, d:bikini ? [0,0,1] : [0,0,-1], midden:true, diep:rond ? 0.16 : 0.10, los:donker ? 0.007 : BOXER_LOGO.los, w:Kt.breed, h:Kt.breed*beelden.logo.height/beelden.logo.width,
-        mag:(x,y,z)=>rond ? opTop(y,z) : bikini ? (z>-0.02 && Math.abs(x)<Kt.breed && y<hoogte(K.rand.taille)+0.03) : (z<0.02 && Math.abs(x)<Kt.breed) });   // bikini: 'Tatties' VOORAAN op het broekje (keuze eigenaar), niet op de top
-      stickerPlan();
-      for(const st of stickers){
-        if(!zetSticker(st)) continue;
-        st.T=kiesTri(st); if(!st.T.length) continue;
-        const g=new THREE.BufferGeometry(), nv=st.T.length/2*3;
-        g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(nv*3),3)); g.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(nv*3),3));
-        g.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(nv*2),2)); st.geo=g; vulSticker(st);
-        const tex=new THREE.CanvasTexture(st.beeld); tex.encoding=THREE.sRGBEncoding; tex.anisotropy=8;
-        tex.wrapS=tex.wrapT=THREE.ClampToEdgeWrapping;
-        const m=new THREE.Mesh(g, new THREE.MeshStandardMaterial({map:tex, transparent:true, depthWrite:false, roughness:0.6, metalness:0,
-          side:THREE.FrontSide, polygonOffset:true, polygonOffsetFactor:-10, polygonOffsetUnits:-4}));   // NIET verlagen: met -1 verloren de logo's op de iPhone-GPU de dieptetest tegen de stof (toesteltest 2026-10-09: 'Ta  ie' op de slip, naden door het boxerlogo); de gele flarden kwamen niet van de offset maar van de driehoekkeuze (st.diep)
-        m.renderOrder=3; m.userData.logo=st.soort; grp.add(m); } }
+        diep:0.10, mag:(x,y,z)=>x*zij>0.04 });
+      if(!donker && beelden.band) for(const zij of [1,-1]) stickers.push({ soort:'band', zij, beeld:beelden.band, d:[0,0,1], diep:0.05, w:BB.tegel, h:BB.hoog });
+      stickers.push({ soort:'kont', beeld:beelden.logo, d:bikini ? [0,0,1] : [0,0,-1], midden:true, diep:rond ? 0.16 : 0.10, w:Kt.breed, h:Kt.breed*beelden.logo.height/beelden.logo.width,
+        mag:(x,y,z)=>rond ? opTop(y,z) : bikini ? (z>-0.02 && Math.abs(x)<Kt.breed && y<tailleH+0.03) : (z<0.02 && Math.abs(x)<Kt.breed) });   // bikini: 'Tatties' VOORAAN op het broekje (keuze eigenaar), niet op de top
+      for(const st of stickers){ st.vM=new THREE.Vector4(1,1,-9,0); for(const k of ['vC','vR','vU','vD']) st[k]=new THREE.Vector3(); }   // -9: geen plek gevonden = nergens inkt
+      logoVolg(); grp.userData.logos=stickers; }
     if(rond){ grp.userData.badstof=0.35; mat.roughness=0.6; }
     maakStickers(grp);
     const med=(ids)=>{ const a=Array.from(ids,v=>Q[v*3+1]).sort((p,q)=>p-q); return a[a.length>>1]; };
     grp.userData.obRand={ taille:+med(K.rand.taille).toFixed(3), pijpL:+med(K.rand.links).toFixed(3), pijpR:+med(K.rand.rechts).toFixed(3) };
     lichtStof(grp, [[g1,sA],[g2,bA]], eigen, W, geo, D.soort==='boxer');   // fase 1: matte stof met AO
     grp.userData.boxer=K.naam+' - '+K.auteur+' ('+K.licentie+')';
-    grp.userData.cloVolg=()=>{ bereken(true); stickerVolg(); ringVolg();   // generator: de stof volgt de bewegende huid (volgOnderbroek)
+    for(const m of [mat,bmat]) logoShader(m, stickers);
+    grp.userData.cloVolg=()=>{ bereken(true); logoVolg();   // generator: de stof volgt de bewegende huid (volgOnderbroek)
       for(const g of [g1,g2]){ g.attributes.position.needsUpdate=true; g.attributes.normal.needsUpdate=true;
         if(g.attributes.uv) g.attributes.uv.needsUpdate=true; g.computeBoundingSphere(); } };
     underwearMesh=grp; body.add(grp);
@@ -36821,7 +36808,7 @@ function maakTatnetGL(json, canvas) {
   let startOpnameVp='', startOpnameT=0, herstelLoopt=false;
   const START_OPNAME='tatties-start-opname:'+(typeof DB_NAAM!=='undefined' ? DB_NAAM : 'tatties');
   function startOpnameVingerafdruk(){
-    const d=['v11', currentGender, underwear+bikiniModel+(typeof window.__tattiesOndergoedKleur==='function' ? ':'+window.__tattiesOndergoedKleur(underwear==='bikini' ? 'bikini' : 'slip') : ''), skinMat ? skinMat.color.getHexString() : '', startOpnameHoek().toFixed(2), uiterlijkTag()];   // slice 5p: beeld zonder tattoos
+    const d=['v12', currentGender, underwear+bikiniModel+(typeof window.__tattiesOndergoedKleur==='function' ? ':'+window.__tattiesOndergoedKleur(underwear==='bikini' ? 'bikini' : 'slip') : ''), skinMat ? skinMat.color.getHexString() : '', startOpnameHoek().toFixed(2), uiterlijkTag()];   // slice 5p: beeld zonder tattoos
     try{ d.push(localStorage.getItem('tatties-lichaam')||''); }catch(e){}
     return d.join('|');
   }
